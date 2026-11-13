@@ -17,8 +17,9 @@ header{display:flex;align-items:center;justify-content:space-between;gap:12px;ma
 @media (max-width:700px){header{align-items:flex-start;flex-wrap:wrap}header .row{flex:1 0 100%}}
 h1{font-size:1.6rem;margin:0}
 button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:8px 12px;cursor:pointer}
-.nick{align-self:center;font-weight:600;font-size:.95rem}
-.nick:empty{display:none}
+a.nick{align-self:center;font-weight:600;font-size:.95rem;color:inherit;text-decoration:none}
+a.nick:empty{display:none}
+a.nick:hover,a.nick:focus-visible{text-decoration:underline}
 button.primary{background:var(--off);color:#fff;border-color:var(--off)}
 button:focus-visible,input:focus-visible{outline:3px solid var(--now);outline-offset:2px}
 .card{background:var(--card);border-radius:14px;padding:16px;margin-bottom:12px;border:1px solid var(--line)}
@@ -51,7 +52,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 </head>
 <body>
 <main>
-  <header><h1>Світло</h1><div class="row" style="margin:0"><span id="nick" class="nick"></span><button id="account" type="button">Увійти</button><button id="refresh" type="button">Оновити</button><button id="add" class="primary" type="button">Додати адресу</button></div></header>
+  <header><h1>Світло</h1><div class="row" style="margin:0"><a id="nick" class="nick" href="/account.html"></a><button id="account" type="button">Увійти</button><button id="refresh" type="button">Оновити</button><button id="add" class="primary" type="button">Додати адресу</button></div></header>
   <div id="list"></div>
   <p class="note" id="stamp"></p>
 </main>

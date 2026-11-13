@@ -322,6 +322,24 @@ def logout_user(request: Request) -> None:
         conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
 
 
+def change_password(request: Request, current: str, new: str) -> None:
+    user = require_user(request)
+    new_password = clean_password(new)
+    current_password = str(current or "")
+    with _db() as conn:
+        row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
+        stored = row["password_hash"] if row else None
+    if stored is None or not verify_password(current_password, stored):
+        raise HTTPException(400, "Поточний пароль неправильний")
+    if verify_password(new_password, stored):
+        raise HTTPException(400, "Новий пароль збігається з поточним")
+    password_hash = hash_password(new_password)
+    token = _bearer(request)
+    with _db() as conn:
+        conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (password_hash, user["id"]))
+        conn.execute("DELETE FROM sessions WHERE user_id = ? AND token != ?", (user["id"], token))
+
+
 def _filter_fields(item: dict) -> tuple[str, str, str, str, str]:
     fid = str(item.get("id") or "").strip() or str(uuid.uuid4())
     name, city, street, house = (str(item.get(k) or "").strip() for k in ("name", "city", "street", "house"))
@@ -384,6 +402,11 @@ def login(body: dict = Body(...)):
 @app.post("/api/logout", status_code=204)
 def logout(request: Request):
     logout_user(request)
+
+
+@app.post("/api/password", status_code=204)
+def password(request: Request, body: dict = Body(...)):
+    change_password(request, body.get("current_password"), body.get("new_password"))
 
 
 @app.get("/api/me")
