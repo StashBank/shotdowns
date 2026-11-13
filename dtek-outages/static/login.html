@@ -2,10 +2,16 @@
 <html lang="uk">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Вхід — Світло</title>
 <meta name="theme-color" content="#1b2a41">
-<link rel="icon" href="/icon.svg">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Світло">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
 :root{--bg:#edf1f4;--card:#fff;--ink:#101c2c;--mute:#5b6b7d;--off:#1b2a41;--now:#f2a900;--line:#d5dde5}
 @media(prefers-color-scheme:dark){:root{--bg:#0d1520;--card:#162233;--ink:#e8eef4;--mute:#92a3b5;--off:#05090f;--line:#2a3a4f}}
@@ -90,7 +96,7 @@ async function submit(form, errId, path) {
 
 document.getElementById("login").addEventListener("submit", e => { e.preventDefault(); submit(e.target, "loginErr", "login"); });
 document.getElementById("reg").addEventListener("submit", e => { e.preventDefault(); submit(e.target, "regErr", "register"); });
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", {updateViaCache: "none"});
 </script>
 </body>
 </html>

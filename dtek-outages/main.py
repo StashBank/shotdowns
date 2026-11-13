@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
-import asyncio, hashlib, hmac, os, re, secrets, sqlite3, time, uuid
+import asyncio, hashlib, hmac, mimetypes, os, re, secrets, sqlite3, time, uuid
+
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 from pathlib import Path
