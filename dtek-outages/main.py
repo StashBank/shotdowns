@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-import asyncio, hashlib, hmac, mimetypes, os, re, secrets, sqlite3, time, uuid
+import asyncio, hashlib, hmac, json, logging, mimetypes, os, re, secrets, sqlite3, time, uuid
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 from contextlib import asynccontextmanager, contextmanager
@@ -21,7 +21,9 @@ from playwright.async_api import async_playwright
 BASE = "https://www.dtek-krem.com.ua"
 PAGE = f"{BASE}/ua/shutdowns"
 TZ = ZoneInfo("Europe/Kyiv")
-TTL = int(os.getenv("CACHE_TTL", "600"))          # кеш графіка, секунди
+TTL = int(os.getenv("CACHE_TTL", "3600"))          # кеш графіка, секунди
+STALE_RETRY = 120                                  # як скоро знову питати ДТЕК після збою
+log = logging.getLogger("svitlo")
 SESSION_TTL = 1800                                 # як часто перевідкривати сторінку
 HEADLESS = os.getenv("HEADLESS", "1") != "0"       # HEADLESS=0, якщо WAF блокує headless
 APP_TOKEN = os.getenv("APP_TOKEN", "")
@@ -111,12 +113,50 @@ dtek = Dtek()
 _cache: dict = {}
 
 
+def _cache_id(key) -> str:
+    return key if isinstance(key, str) else json.dumps(list(key), ensure_ascii=False)
+
+
+def _save_cache(key, payload) -> None:
+    with _db() as conn:
+        conn.execute(
+            """INSERT INTO dtek_cache (key, payload, saved_at) VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET
+                 payload = excluded.payload, saved_at = excluded.saved_at""",
+            (_cache_id(key), json.dumps(payload, ensure_ascii=False), datetime.now(TZ).isoformat()),
+        )
+
+
+def _load_cache(key):
+    with _db() as conn:
+        row = conn.execute(
+            "SELECT payload, saved_at FROM dtek_cache WHERE key = ?", (_cache_id(key),)
+        ).fetchone()
+    if row is None:
+        return None
+    try:
+        saved = datetime.fromisoformat(row["saved_at"]).timestamp()
+        payload = json.loads(row["payload"])
+    except (json.JSONDecodeError, ValueError):
+        return None
+    _cache[key] = (saved, payload)
+    return _cache[key]
+
+
 async def cached(key, ttl, factory):
-    hit = _cache.get(key)
+    hit = _cache.get(key) or _load_cache(key)
     if hit and time.time() - hit[0] < ttl:
         return hit[1]
-    val = await factory()
+    try:
+        val = await factory()
+    except HTTPException as exc:
+        if not hit:
+            raise
+        log.warning("ДТЕК недоступний, віддаю збережену відповідь: %s", str(exc.detail)[:180])
+        _cache[key] = (time.time() - ttl + STALE_RETRY, hit[1])
+        return hit[1]
     _cache[key] = (time.time(), val)
+    _save_cache(key, val)
     return val
 
 
@@ -186,6 +226,13 @@ def _init_db(conn: sqlite3.Connection) -> None:
     if "user_id" not in cols:
         conn.execute("ALTER TABLE filters ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_filters_user ON filters(user_id)")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS dtek_cache (
+            key TEXT PRIMARY KEY,
+            payload TEXT NOT NULL,
+            saved_at TEXT NOT NULL
+        )"""
+    )
 
 
 @contextmanager

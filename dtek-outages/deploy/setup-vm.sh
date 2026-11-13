@@ -48,7 +48,7 @@ if [[ ! -f /etc/svitlo.env ]]; then
   cat > /etc/svitlo.env <<EOF
 APP_TOKEN=${token}
 HEADLESS=1
-CACHE_TTL=600
+CACHE_TTL=3600
 CHROMIUM_NO_SANDBOX=1
 CHROMIUM_DISABLE_DEV_SHM=1
 DB_PATH=${APP_DIR}/data/filters.db
