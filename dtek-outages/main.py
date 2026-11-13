@@ -441,6 +441,23 @@ async def street_payload(city: str, street: str) -> dict:
     return await cached(("home", city, street), TTL, load)
 
 
+def queue_name(group: str | None) -> str:
+    if not group:
+        return "Графік"
+    if group.startswith("GPV"):
+        return "Черга " + group[3:]
+    return group
+
+
+def schedule_days(fact: dict, group: str | None) -> list[dict]:
+    days = []
+    for ts, groups in sorted((fact.get("data") or {}).items(), key=lambda kv: int(kv[0])):
+        hours = (groups or {}).get(group) or {}
+        slots = [hours.get(str(h), "yes") for h in range(1, 25)]
+        days.append({"date": datetime.fromtimestamp(int(ts), TZ).strftime("%Y-%m-%d"), "slots": slots})
+    return days
+
+
 def normalize(resp: dict, house: str) -> dict:
     houses = resp.get("data") or {}
     info = houses.get(house)
@@ -449,18 +466,22 @@ def normalize(resp: dict, house: str) -> dict:
     if info is None:
         raise HTTPException(404, f"Будинок «{house}» не знайдено на цій вулиці")
     reason = info.get("sub_type_reason") or []
-    group = reason[0] if reason else None
-    days = []
+    if not isinstance(reason, list):
+        reason = [reason]
+    groups: list[str | None] = []
+    for group in reason:
+        if group and group not in groups:
+            groups.append(group)
+    if not groups:
+        groups = [None]
     fact = resp.get("fact") or {}
-    for ts, groups in sorted((fact.get("data") or {}).items(), key=lambda kv: int(kv[0])):
-        hours = (groups or {}).get(group) or {}
-        slots = [hours.get(str(h), "yes") for h in range(1, 25)]
-        days.append({"date": datetime.fromtimestamp(int(ts), TZ).strftime("%Y-%m-%d"), "slots": slots})
+    lines = [{"group": group, "name": queue_name(group), "days": schedule_days(fact, group)} for group in groups]
     now = datetime.now(TZ)
     return {
-        "group": group,
+        "group": lines[0]["group"],
+        "lines": lines,
         "info": {k: info.get(k) for k in ("type", "sub_type", "start_date", "end_date", "sub_type_reason")},
-        "days": days,
+        "days": lines[0]["days"],
         "updated": fact.get("update"),
         "now": {"date": now.strftime("%Y-%m-%d"), "minute": now.hour * 60 + now.minute},
     }

@@ -1,4 +1,4 @@
-const C = "svitlo-v3", SHELL = ["/", "/login.html", "/account.html", "/manifest.webmanifest", "/icon.svg"];
+const C = "svitlo-v4", SHELL = ["/", "/login.html", "/account.html", "/manifest.webmanifest", "/icon.svg"];
 self.addEventListener("install", e => e.waitUntil(caches.open(C).then(c => c.addAll(SHELL))));
 self.addEventListener("activate", e => e.waitUntil(
   caches.keys().then(keys => Promise.all(keys.filter(k => k !== C).map(k => caches.delete(k)))).then(() => self.clients.claim())

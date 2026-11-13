@@ -40,6 +40,9 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--now);outline-of
 .hour span{display:block;text-align:center;font-size:.68rem;line-height:1.25;color:var(--mute);font-variant-numeric:tabular-nums}
 .hour.now .bar{box-shadow:inset 0 0 0 2px var(--now)}
 .hour.now span{color:var(--ink);font-weight:700}
+.line{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.line:first-child{margin-top:0;padding-top:0;border-top:0}
+.line-name{font-weight:700;margin:0 0 2px}
 .row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
 .err{color:#b3261e;font-size:.9rem}.note{color:var(--mute);font-size:.85rem}
 form{display:grid;gap:10px}
@@ -165,6 +168,12 @@ const HALF = {yes:["on","on"],no:["off","off"],maybe:["maybe","maybe"],first:["o
 const cells = slots => slots.flatMap(s => HALF[s] || ["on","on"]);
 const hhmm = m => `${String(Math.floor(m/60)%24).padStart(2,"0")}:${String(m%60).padStart(2,"0")}`;
 
+function linesOf(d) {
+  if (Array.isArray(d.lines) && d.lines.length) return d.lines;
+  const name = d.group ? "Черга " + String(d.group).replace(/^GPV/, "") : "Графік";
+  return [{group: d.group, name, days: d.days || []}];
+}
+
 function status(d) {
   const i0 = d.days.findIndex(x => x.date === d.now.date);
   if (i0 < 0) return {cls:"", text:"Графіка на сьогодні немає"};
@@ -199,12 +208,17 @@ function render() {
     let body = `<p class="note">Завантаження…</p>`;
     if (r?.error) body = `<p class="err">${esc(r.error)}</p>`;
     if (r?.data) {
-      const d = r.data, st = status(d), info = d.info || {};
-      const days = d.days.filter(x => x.date >= d.now.date).slice(0, 2);
-      body = `<div class="status ${st.cls}">${esc(st.text)}</div>` +
-        (info.start_date ? `<p class="note">${esc(info.sub_type || info.type || "Відключення")}: ${esc(info.start_date)} – ${esc(info.end_date || "")}</p>` : "") +
-        days.map((x, k) => `<div class="day">${k ? "Завтра" : "Сьогодні"}, ${x.date.slice(8)}.${x.date.slice(5,7)}</div>${timeline(x, x.date === d.now.date ? d.now.minute : null)}`).join("") +
-        `<p class="note">Група ${esc(d.group || "?")}${d.updated ? ", оновлено " + esc(d.updated) : ""}</p>`;
+      const d = r.data, info = d.info || {}, lines = linesOf(d);
+      const block = line => {
+        const st = status({days: line.days || [], now: d.now});
+        const days = (line.days || []).filter(x => x.date >= d.now.date).slice(0, 2);
+        return `<div class="line">${lines.length > 1 ? `<div class="line-name">${esc(line.name || "Лінія")}</div>` : ""}<div class="status ${st.cls}">${esc(st.text)}</div>` +
+          days.map((x, k) => `<div class="day">${k ? "Завтра" : "Сьогодні"}, ${x.date.slice(8)}.${x.date.slice(5,7)}</div>${timeline(x, x.date === d.now.date ? d.now.minute : null)}`).join("") +
+          `</div>`;
+      };
+      body = (info.start_date ? `<p class="note">${esc(info.sub_type || info.type || "Відключення")}: ${esc(info.start_date)} – ${esc(info.end_date || "")}</p>` : "") +
+        lines.map(block).join("") +
+        `<p class="note">${lines.length > 1 ? "" : esc(lines[0].name || "Графік")}${d.updated ? (lines.length > 1 ? "Оновлено " : ", оновлено ") + esc(d.updated) : ""}</p>`;
     }
     return `<section class="card"><h2>${esc(f.name)}</h2><div class="addr">${esc(f.city)}, ${esc(f.street)}, ${esc(f.house)}</div>${body}
       <div class="row"><button data-edit="${f.id}">Змінити</button><button data-del="${f.id}">Видалити</button></div></section>`;
