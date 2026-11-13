@@ -12,6 +12,14 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<script>
+window.__svitloInstall = null;
+window.addEventListener("beforeinstallprompt", e => {
+  e.preventDefault();
+  window.__svitloInstall = e;
+  window.dispatchEvent(new Event("svitlo-install"));
+});
+</script>
 <style>
 :root{--bg:#edf1f4;--card:#fff;--ink:#101c2c;--mute:#5b6b7d;--on:#bfe3dc;--off:#1b2a41;--now:#f2a900;--line:#d5dde5}
 @media(prefers-color-scheme:dark){:root{--bg:#0d1520;--card:#162233;--ink:#e8eef4;--mute:#92a3b5;--on:#2c6f66;--off:#05090f;--line:#2a3a4f}}
@@ -56,18 +64,21 @@ input{font:inherit;padding:10px;border-radius:8px;border:1px solid var(--line);b
 .empty{text-align:center;color:var(--mute);padding:32px 8px}
 dialog{border:0;border-radius:14px;padding:16px;width:min(92vw,520px);background:var(--card);color:var(--ink)}
 dialog::backdrop{background:rgba(0,0,0,.5)}
-.install{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.install[hidden]{display:none}
-.install p{margin:0;flex:1}
+#installGo[hidden]{display:none !important}
 </style>
 </head>
 <body>
 <main>
   <header><h1>Світло</h1><div class="row" style="margin:0"><a id="nick" class="nick" href="/account.html"></a><button id="account" type="button">Увійти</button><button id="refresh" type="button">Оновити</button><button id="add" class="primary" type="button">Додати адресу</button></div></header>
-  <div id="install" class="card install" hidden></div>
   <div id="list"></div>
   <p class="note" id="stamp"></p>
 </main>
+
+<dialog id="installDlg">
+  <h2 style="margin:0">Встановити Світло</h2>
+  <p id="installText" class="note" style="margin:10px 0 0"></p>
+  <div class="row"><button type="button" id="installHide">Пізніше</button><button type="button" id="installGo" class="primary">Встановити</button></div>
+</dialog>
 
 <dialog id="dlg">
   <form id="form" method="dialog">
@@ -327,27 +338,49 @@ loadAll(); setInterval(loadAll, 5 * 60 * 1000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) loadAll(); });
 
 const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-const installEl = $("#install");
-if (!standalone && !localStorage.getItem("dtek.installHide")) {
-  const hideInstall = () => { localStorage.setItem("dtek.installHide", "1"); installEl.hidden = true; };
-  window.addEventListener("beforeinstallprompt", e => {
-    e.preventDefault();
-    installEl.innerHTML = `<p>Додайте Світло на екран пристрою.</p><div class="row" style="margin:0"><button type="button" id="installGo" class="primary">Встановити</button><button type="button" id="installHide">Пізніше</button></div>`;
-    installEl.hidden = false;
-    $("#installGo").onclick = async () => {
-      installEl.hidden = true;
-      e.prompt();
-      await e.userChoice;
-    };
-    $("#installHide").onclick = hideInstall;
-  });
-  if (/iphone|ipad|ipod/i.test(navigator.userAgent)) {
-    installEl.innerHTML = `<p>Щоб встановити: «Поділитися», потім «На Початковий екран».</p><div class="row" style="margin:0"><button type="button" id="installHide">Гаразд</button></div>`;
-    installEl.hidden = false;
-    $("#installHide").onclick = hideInstall;
+const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const installDlg = $("#installDlg");
+const installGo = $("#installGo");
+const installText = $("#installText");
+function paintInstall() {
+  if (ios) {
+    installText.textContent = "Натисніть «Поділитися», потім «На Початковий екран».";
+    installGo.hidden = true;
+    return;
   }
+  if (window.__svitloInstall) {
+    installText.textContent = "Графік відкриється з екрана пристрою і лишиться доступним без мережі.";
+    installGo.hidden = false;
+    return;
+  }
+  installText.textContent = "Відкрийте меню браузера і виберіть «Встановити застосунок» або «Додати на головний екран».";
+  installGo.hidden = true;
 }
-window.addEventListener("appinstalled", () => { installEl.hidden = true; });
+function openInstall() {
+  if (standalone || sessionStorage.getItem("dtek.installLater") || localStorage.getItem("dtek.installed")) return;
+  paintInstall();
+  if (!installDlg.open) installDlg.showModal();
+}
+installGo.onclick = async () => {
+  const ev = window.__svitloInstall;
+  if (!ev) { paintInstall(); return; }
+  installDlg.close();
+  ev.prompt();
+  const choice = await ev.userChoice;
+  window.__svitloInstall = null;
+  if (choice.outcome === "accepted") localStorage.setItem("dtek.installed", "1");
+};
+$("#installHide").onclick = () => {
+  sessionStorage.setItem("dtek.installLater", "1");
+  installDlg.close();
+};
+installDlg.addEventListener("cancel", () => sessionStorage.setItem("dtek.installLater", "1"));
+window.addEventListener("svitlo-install", () => { if (installDlg.open) paintInstall(); });
+window.addEventListener("appinstalled", () => {
+  localStorage.setItem("dtek.installed", "1");
+  if (installDlg.open) installDlg.close();
+});
+openInstall();
 if ("serviceWorker" in navigator) {
   const hadWorker = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register("/sw.js", {updateViaCache: "none"}).then(() => {
