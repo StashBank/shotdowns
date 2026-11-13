@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Світло</title>
+<meta name="theme-color" content="#1b2a41">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg">
+<style>
+:root{--bg:#edf1f4;--card:#fff;--ink:#101c2c;--mute:#5b6b7d;--on:#bfe3dc;--off:#1b2a41;--now:#f2a900;--line:#d5dde5}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1520;--card:#162233;--ink:#e8eef4;--mute:#92a3b5;--on:#2c6f66;--off:#05090f;--line:#2a3a4f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:640px;margin:0 auto;padding:16px}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+h1{font-size:1.6rem;margin:0}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:8px 12px;cursor:pointer}
+button.primary{background:var(--off);color:#fff;border-color:var(--off)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--now);outline-offset:2px}
+.card{background:var(--card);border-radius:14px;padding:16px;margin-bottom:12px;border:1px solid var(--line)}
+.card h2{font-size:1.1rem;margin:0}
+.addr{color:var(--mute);font-size:.9rem;margin:2px 0 8px}
+.status{font-size:1.15rem;font-weight:700;margin:6px 0 10px}
+.status.off::before,.status.on::before,.status.maybe::before{content:"";display:inline-block;width:.7em;height:.7em;border-radius:50%;margin-right:.45em;background:var(--on);border:2px solid var(--ink)}
+.status.off::before{background:var(--off)}
+.status.maybe::before{background:repeating-linear-gradient(45deg,var(--off) 0 2px,var(--on) 2px 4px)}
+.day{font-size:.85rem;color:var(--mute);margin:8px 0 3px}
+.strip{position:relative;display:flex;height:22px;border-radius:5px;overflow:hidden;border:1px solid var(--line)}
+.strip i{flex:1}
+.strip .on{background:var(--on)}.strip .off{background:var(--off)}
+.strip .maybe{background:repeating-linear-gradient(45deg,var(--off) 0 2px,var(--on) 2px 5px)}
+.strip b{position:absolute;top:-2px;bottom:-2px;width:3px;background:var(--now);border-radius:2px}
+.ticks{display:flex;justify-content:space-between;font-size:.7rem;color:var(--mute);margin-top:2px}
+.row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.err{color:#b3261e;font-size:.9rem}.note{color:var(--mute);font-size:.85rem}
+form{display:grid;gap:10px}
+label{display:grid;gap:4px;font-size:.9rem;color:var(--mute)}
+input{font:inherit;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.empty{text-align:center;color:var(--mute);padding:32px 8px}
+dialog{border:0;border-radius:14px;padding:16px;width:min(92vw,520px);background:var(--card);color:var(--ink)}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Світло</h1><div class="row" style="margin:0"><button id="refresh">Оновити</button><button id="add" class="primary">Додати адресу</button></div></header>
+  <div id="list"></div>
+  <p class="note" id="stamp"></p>
+</main>
+
+<dialog id="dlg">
+  <form id="form" method="dialog">
+    <h2 id="dlgTitle" style="margin:0">Нова адреса</h2>
+    <label>Назва<input id="fName" required maxlength="40" placeholder="Дім"></label>
+    <label>Населений пункт<input id="fCity" required list="dlCity" autocomplete="off" value="м. Вишневе"></label>
+    <label>Вулиця<input id="fStreet" required list="dlStreet" autocomplete="off"></label>
+    <label>Будинок<input id="fHouse" required list="dlHouse" autocomplete="off"></label>
+    <datalist id="dlCity"></datalist><datalist id="dlStreet"></datalist><datalist id="dlHouse"></datalist>
+    <div id="fErr" class="err"></div>
+    <div class="row"><button type="button" id="cancel">Скасувати</button><button class="primary" id="save" value="ok">Зберегти</button></div>
+  </form>
+</dialog>
+
+<script>
+const LS = "dtek.filters";
+let filters = JSON.parse(localStorage.getItem(LS) || "[]");
+const results = {};            // id -> {data} | {error}
+let editId = null;
+const $ = s => document.querySelector(s);
+const persist = () => localStorage.setItem(LS, JSON.stringify(filters));
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+async function api(path, params = {}) {
+  const r = await fetch(`/api/${path}?` + new URLSearchParams(params));
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.detail || `Помилка ${r.status}`); }
+  return r.json();
+}
+
+// значення слотів ДТЕК -> дві половини години. Припущення; перевірте на /api/raw
+const HALF = {yes:["on","on"],no:["off","off"],maybe:["maybe","maybe"],first:["off","on"],second:["on","off"],mfirst:["maybe","on"],msecond:["on","maybe"]};
+const cells = slots => slots.flatMap(s => HALF[s] || ["on","on"]);
+const hhmm = m => `${String(Math.floor(m/60)%24).padStart(2,"0")}:${String(m%60).padStart(2,"0")}`;
+
+function status(d) {
+  const i0 = d.days.findIndex(x => x.date === d.now.date);
+  if (i0 < 0) return {cls:"", text:"Графіка на сьогодні немає"};
+  const all = d.days.slice(i0).flatMap(x => cells(x.slots));
+  const idx = Math.floor(d.now.minute / 30), cur = all[idx];
+  const j = all.findIndex((c, k) => k > idx && c !== cur);
+  const when = j < 0 ? null : (j*30 >= 1440 ? "завтра " : "") + hhmm(j*30);
+  if (cur === "off") return {cls:"off", text: when ? `Світла немає, увімкнуть о ${when}` : "Світла немає"};
+  if (cur === "maybe") return {cls:"maybe", text: when ? `Можливе відключення до ${when}` : "Можливе відключення"};
+  return {cls:"on", text: when ? `Світло є до ${when}` : "Світло є, відключень у графіку немає"};
+}
+
+function strip(day, nowMin) {
+  const c = cells(day.slots).map(x => `<i class="${x}"></i>`).join("");
+  const mark = nowMin == null ? "" : `<b style="left:calc(${nowMin/14.4}% - 1px)"></b>`;
+  return `<div class="strip" role="img" aria-label="Графік на ${day.date}">${c}${mark}</div>`;
+}
+
+function render() {
+  const el = $("#list");
+  if (!filters.length) { el.innerHTML = `<div class="empty">Додайте адресу, і графік буде тут одним дотиком.</div>`; return; }
+  el.innerHTML = filters.map(f => {
+    const r = results[f.id];
+    let body = `<p class="note">Завантаження…</p>`;
+    if (r?.error) body = `<p class="err">${esc(r.error)}</p>`;
+    if (r?.data) {
+      const d = r.data, st = status(d), info = d.info || {};
+      const days = d.days.filter(x => x.date >= d.now.date).slice(0, 2);
+      body = `<div class="status ${st.cls}">${esc(st.text)}</div>` +
+        (info.start_date ? `<p class="note">${esc(info.sub_type || info.type || "Відключення")}: ${esc(info.start_date)} – ${esc(info.end_date || "")}</p>` : "") +
+        days.map((x, k) => `<div class="day">${k ? "Завтра" : "Сьогодні"}, ${x.date.slice(8)}.${x.date.slice(5,7)}</div>${strip(x, x.date === d.now.date ? d.now.minute : null)}<div class="ticks"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>`).join("") +
+        `<p class="note">Група ${esc(d.group || "?")}${d.updated ? ", оновлено " + esc(d.updated) : ""}</p>`;
+    }
+    return `<section class="card"><h2>${esc(f.name)}</h2><div class="addr">${esc(f.city)}, ${esc(f.street)}, ${esc(f.house)}</div>${body}
+      <div class="row"><button data-edit="${f.id}">Змінити</button><button data-del="${f.id}">Видалити</button></div></section>`;
+  }).join("");
+}
+
+async function load(f) {
+  try { results[f.id] = {data: await api("lookup", {city:f.city, street:f.street, house:f.house})}; }
+  catch (e) { results[f.id] = {error: e.message}; }
+  render();
+}
+async function loadAll() { render(); await Promise.all(filters.map(load)); $("#stamp").textContent = "Оновлено " + new Date().toLocaleTimeString("uk-UA", {hour:"2-digit", minute:"2-digit"}); }
+
+// ---- форма ----
+const fill = (id, arr) => $(id).innerHTML = arr.map(v => `<option value="${esc(v)}">`).join("");
+async function suggest(kind) {
+  try {
+    if (kind === "city") fill("#dlCity", await api("cities"));
+    if (kind === "street" && $("#fCity").value) fill("#dlStreet", await api("streets", {city:$("#fCity").value}));
+    if (kind === "house" && $("#fCity").value && $("#fStreet").value) fill("#dlHouse", await api("houses", {city:$("#fCity").value, street:$("#fStreet").value}));
+  } catch (e) { $("#fErr").textContent = e.message; }
+}
+function openForm(f) {
+  editId = f?.id ?? null;
+  $("#dlgTitle").textContent = f ? "Змінити адресу" : "Нова адреса";
+  $("#fName").value = f?.name ?? ""; $("#fCity").value = f?.city ?? "м. Вишневе";
+  $("#fStreet").value = f?.street ?? ""; $("#fHouse").value = f?.house ?? ""; $("#fErr").textContent = "";
+  $("#dlg").showModal(); suggest("city"); suggest("street");
+}
+$("#fCity").addEventListener("change", () => suggest("street"));
+$("#fStreet").addEventListener("change", () => suggest("house"));
+$("#fHouse").addEventListener("focus", () => suggest("house"));
+$("#add").onclick = () => openForm();
+$("#cancel").onclick = () => $("#dlg").close();
+$("#refresh").onclick = loadAll;
+$("#form").addEventListener("submit", e => {
+  const f = {id: editId ?? crypto.randomUUID(), name:$("#fName").value.trim(), city:$("#fCity").value.trim(), street:$("#fStreet").value.trim(), house:$("#fHouse").value.trim()};
+  const i = filters.findIndex(x => x.id === f.id);
+  i < 0 ? filters.push(f) : (filters[i] = f);
+  persist(); load(f);
+});
+$("#list").addEventListener("click", e => {
+  const ed = e.target.dataset.edit, del = e.target.dataset.del;
+  if (ed) openForm(filters.find(f => f.id === ed));
+  if (del && confirm("Видалити цю адресу?")) { filters = filters.filter(f => f.id !== del); persist(); render(); }
+});
+
+loadAll(); setInterval(loadAll, 5 * 60 * 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadAll(); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+</script>
+</body>
+</html>

@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Світло</title>
+<meta name="theme-color" content="#1b2a41">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg">
+<style>
+:root{--bg:#edf1f4;--card:#fff;--ink:#101c2c;--mute:#5b6b7d;--on:#bfe3dc;--off:#1b2a41;--now:#f2a900;--line:#d5dde5}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1520;--card:#162233;--ink:#e8eef4;--mute:#92a3b5;--on:#2c6f66;--off:#05090f;--line:#2a3a4f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:640px;margin:0 auto;padding:16px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+@media (max-width:700px){header{align-items:flex-start;flex-wrap:wrap}header .row{flex:1 0 100%}}
+h1{font-size:1.6rem;margin:0}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:8px 12px;cursor:pointer}
+.nick{align-self:center;font-weight:600;font-size:.95rem}
+.nick:empty{display:none}
+button.primary{background:var(--off);color:#fff;border-color:var(--off)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--now);outline-offset:2px}
+.card{background:var(--card);border-radius:14px;padding:16px;margin-bottom:12px;border:1px solid var(--line)}
+.card h2{font-size:1.1rem;margin:0}
+.addr{color:var(--mute);font-size:.9rem;margin:2px 0 8px}
+.status{font-size:1.15rem;font-weight:700;margin:6px 0 10px}
+.status.off::before,.status.on::before,.status.maybe::before{content:"";display:inline-block;width:.7em;height:.7em;border-radius:50%;margin-right:.45em;background:var(--on);border:2px solid var(--ink)}
+.status.off::before{background:var(--off)}
+.status.maybe::before{background:repeating-linear-gradient(45deg,var(--off) 0 2px,var(--on) 2px 4px)}
+.day{font-size:.85rem;color:var(--mute);margin:8px 0 3px}
+.hours{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:4px 3px}
+.hour{min-width:0}
+.hour .bar{display:flex;height:18px;border-radius:4px;overflow:hidden;border:1px solid var(--line)}
+.hour .bar i{flex:1}
+.hour .bar .on{background:var(--on)}
+.hour .bar .off{background:var(--off)}
+.hour .bar .maybe{background:repeating-linear-gradient(45deg,var(--off) 0 2px,var(--on) 2px 5px)}
+.hour span{display:block;text-align:center;font-size:.68rem;line-height:1.25;color:var(--mute);font-variant-numeric:tabular-nums}
+.hour.now .bar{box-shadow:inset 0 0 0 2px var(--now)}
+.hour.now span{color:var(--ink);font-weight:700}
+.row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.err{color:#b3261e;font-size:.9rem}.note{color:var(--mute);font-size:.85rem}
+form{display:grid;gap:10px}
+label{display:grid;gap:4px;font-size:.9rem;color:var(--mute)}
+input{font:inherit;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.empty{text-align:center;color:var(--mute);padding:32px 8px}
+dialog{border:0;border-radius:14px;padding:16px;width:min(92vw,520px);background:var(--card);color:var(--ink)}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Світло</h1><div class="row" style="margin:0"><span id="nick" class="nick"></span><button id="account" type="button">Увійти</button><button id="refresh" type="button">Оновити</button><button id="add" class="primary" type="button">Додати адресу</button></div></header>
+  <div id="list"></div>
+  <p class="note" id="stamp"></p>
+</main>
+
+<dialog id="dlg">
+  <form id="form" method="dialog">
+    <h2 id="dlgTitle" style="margin:0">Нова адреса</h2>
+    <label>Назва<input id="fName" required maxlength="40" placeholder="Дім"></label>
+    <label>Населений пункт<input id="fCity" required list="dlCity" autocomplete="off" value="м. Вишневе"></label>
+    <label>Вулиця<input id="fStreet" required list="dlStreet" autocomplete="off"></label>
+    <label>Будинок<input id="fHouse" required list="dlHouse" autocomplete="off"></label>
+    <datalist id="dlCity"></datalist><datalist id="dlStreet"></datalist><datalist id="dlHouse"></datalist>
+    <div id="fErr" class="err"></div>
+    <div class="row"><button type="button" id="cancel">Скасувати</button><button class="primary" id="save" value="ok">Зберегти</button></div>
+  </form>
+</dialog>
+
+<script>
+const LS = "dtek.filters";
+const APP_TOKEN_KEY = "dtek.token";
+const SESSION_KEY = "dtek.session";
+const USER_KEY = "dtek.user";
+let filters = [];
+const results = {};            // id -> {data} | {error}
+let editId = null;
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const uuid = () => "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
+  const r = Math.random() * 16 | 0;
+  return (c === "x" ? r : (r & 3 | 8)).toString(16);
+});
+
+function currentUser() {
+  try { return JSON.parse(localStorage.getItem(USER_KEY) || "null"); }
+  catch { return null; }
+}
+function filtersKey(user = currentUser()) {
+  return user ? `${LS}.${user.id}` : LS;
+}
+function readLocal(key = filtersKey()) {
+  try {
+    const list = JSON.parse(localStorage.getItem(key) || "[]");
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+function writeLocal(list, key = filtersKey()) {
+  localStorage.setItem(key, JSON.stringify(list));
+}
+function clearSession() {
+  localStorage.removeItem(SESSION_KEY);
+  localStorage.removeItem(USER_KEY);
+}
+function renderAccount() {
+  const u = currentUser();
+  $("#nick").textContent = u ? u.nickname : "";
+  $("#account").textContent = u ? "Вийти" : "Увійти";
+}
+
+async function api(path, params = {}, opts = {}) {
+  const headers = new Headers(opts.headers || {});
+  const appToken = localStorage.getItem(APP_TOKEN_KEY);
+  if (appToken) headers.set("X-App-Token", appToken);
+  const session = localStorage.getItem(SESSION_KEY);
+  if (session) headers.set("Authorization", "Bearer " + session);
+  if (opts.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const qs = Object.keys(params).length ? "?" + new URLSearchParams(params) : "";
+  const r = await fetch(`/api/${path}${qs}`, {method: opts.method || "GET", headers, body: opts.body});
+  const text = await r.text();
+  let j = null;
+  if (text) { try { j = JSON.parse(text); } catch { j = null; } }
+  if (r.status === 401 && !opts._retried && (j?.code === "app" || j?.detail === "Немає доступу")) {
+    const entered = prompt("Код доступу");
+    if (!entered) throw new Error("Немає доступу");
+    localStorage.setItem(APP_TOKEN_KEY, entered.trim());
+    return api(path, params, {...opts, _retried: true});
+  }
+  if (r.status === 401 && j?.code === "auth") {
+    clearSession();
+    renderAccount();
+  }
+  if (!r.ok) throw new Error((j && typeof j.detail === "string" && j.detail) || `Помилка ${r.status}`);
+  return j;
+}
+
+async function loadFilters() {
+  const user = currentUser();
+  filters = readLocal();
+  if (!user) return;
+  const remote = await api("filters");
+  const guest = readLocal(LS);
+  const known = new Set(remote.map(f => f.id));
+  let failed = false;
+  for (const f of guest) {
+    if (!f?.id || !f.name || !f.city || !f.street || !f.house || known.has(f.id)) continue;
+    try {
+      const saved = await api("filters", {}, {method: "POST", body: JSON.stringify({
+        id: f.id, name: f.name, city: f.city, street: f.street, house: f.house,
+      })});
+      remote.push(saved);
+      known.add(saved.id);
+    } catch { failed = true; }
+  }
+  if (guest.length && !failed) localStorage.removeItem(LS);
+  filters = remote;
+  writeLocal(filters);
+}
+
+// значення слотів ДТЕК -> дві половини години. Припущення; перевірте на /api/raw
+const HALF = {yes:["on","on"],no:["off","off"],maybe:["maybe","maybe"],first:["off","on"],second:["on","off"],mfirst:["maybe","on"],msecond:["on","maybe"]};
+const cells = slots => slots.flatMap(s => HALF[s] || ["on","on"]);
+const hhmm = m => `${String(Math.floor(m/60)%24).padStart(2,"0")}:${String(m%60).padStart(2,"0")}`;
+
+function status(d) {
+  const i0 = d.days.findIndex(x => x.date === d.now.date);
+  if (i0 < 0) return {cls:"", text:"Графіка на сьогодні немає"};
+  const all = d.days.slice(i0).flatMap(x => cells(x.slots));
+  const idx = Math.floor(d.now.minute / 30), cur = all[idx];
+  const j = all.findIndex((c, k) => k > idx && c !== cur);
+  const when = j < 0 ? null : (j*30 >= 1440 ? "завтра " : "") + hhmm(j*30);
+  if (cur === "off") return {cls:"off", text: when ? `Світла немає, увімкнуть о ${when}` : "Світла немає"};
+  if (cur === "maybe") return {cls:"maybe", text: when ? `Можливе відключення до ${when}` : "Можливе відключення"};
+  return {cls:"on", text: when ? `Світло є до ${when}` : "Світло є, відключень у графіку немає"};
+}
+
+const STATE_LABEL = {on:"світло є", off:"світла немає", maybe:"можливе відключення"};
+
+function timeline(day, nowMin) {
+  const items = day.slots.map((slot, h) => {
+    const [a, b] = HALF[slot] || ["on", "on"];
+    const from = String(h).padStart(2, "0");
+    const to = String((h + 1) % 24).padStart(2, "0");
+    const desc = a === b ? STATE_LABEL[a] : `${STATE_LABEL[a]}, потім ${STATE_LABEL[b]}`;
+    const now = nowMin != null && Math.floor(nowMin / 60) === h;
+    return `<div class="hour${now ? " now" : ""}" role="listitem" title="${from}:00–${to}:00, ${desc}" aria-label="${from}:00–${to}:00, ${desc}"><div class="bar"><i class="${a}"></i><i class="${b}"></i></div><span>${from}</span></div>`;
+  }).join("");
+  return `<div class="hours" role="list">${items}</div>`;
+}
+
+function render() {
+  const el = $("#list");
+  if (!filters.length) { el.innerHTML = `<div class="empty">Додайте адресу, і графік буде тут одним дотиком.</div>`; return; }
+  el.innerHTML = filters.map(f => {
+    const r = results[f.id];
+    let body = `<p class="note">Завантаження…</p>`;
+    if (r?.error) body = `<p class="err">${esc(r.error)}</p>`;
+    if (r?.data) {
+      const d = r.data, st = status(d), info = d.info || {};
+      const days = d.days.filter(x => x.date >= d.now.date).slice(0, 2);
+      body = `<div class="status ${st.cls}">${esc(st.text)}</div>` +
+        (info.start_date ? `<p class="note">${esc(info.sub_type || info.type || "Відключення")}: ${esc(info.start_date)} – ${esc(info.end_date || "")}</p>` : "") +
+        days.map((x, k) => `<div class="day">${k ? "Завтра" : "Сьогодні"}, ${x.date.slice(8)}.${x.date.slice(5,7)}</div>${timeline(x, x.date === d.now.date ? d.now.minute : null)}`).join("") +
+        `<p class="note">Група ${esc(d.group || "?")}${d.updated ? ", оновлено " + esc(d.updated) : ""}</p>`;
+    }
+    return `<section class="card"><h2>${esc(f.name)}</h2><div class="addr">${esc(f.city)}, ${esc(f.street)}, ${esc(f.house)}</div>${body}
+      <div class="row"><button data-edit="${f.id}">Змінити</button><button data-del="${f.id}">Видалити</button></div></section>`;
+  }).join("");
+}
+
+async function load(f) {
+  try { results[f.id] = {data: await api("lookup", {city:f.city, street:f.street, house:f.house})}; }
+  catch (e) { results[f.id] = {error: e.message}; }
+  render();
+}
+async function loadAll() {
+  let filtersNote = "";
+  try { await loadFilters(); }
+  catch (e) {
+    filtersNote = e.message;
+    if (!currentUser()) filters = readLocal();
+  }
+  renderAccount();
+  render();
+  if (!filters.length) {
+    if (filtersNote) $("#stamp").textContent = filtersNote;
+    return;
+  }
+  await Promise.all(filters.map(load));
+  const time = "Оновлено " + new Date().toLocaleTimeString("uk-UA", {hour:"2-digit", minute:"2-digit"});
+  $("#stamp").textContent = filtersNote ? `${filtersNote}. ${time}` : time;
+}
+
+// ---- форма ----
+const fill = (id, arr) => $(id).innerHTML = arr.map(v => `<option value="${esc(v)}">`).join("");
+async function suggest(kind) {
+  try {
+    if (kind === "city") fill("#dlCity", await api("cities"));
+    if (kind === "street" && $("#fCity").value) fill("#dlStreet", await api("streets", {city:$("#fCity").value}));
+    if (kind === "house" && $("#fCity").value && $("#fStreet").value) fill("#dlHouse", await api("houses", {city:$("#fCity").value, street:$("#fStreet").value}));
+  } catch (e) { $("#fErr").textContent = e.message; }
+}
+function openForm(f) {
+  editId = f?.id ?? null;
+  $("#dlgTitle").textContent = f ? "Змінити адресу" : "Нова адреса";
+  $("#fName").value = f?.name ?? ""; $("#fCity").value = f?.city ?? "м. Вишневе";
+  $("#fStreet").value = f?.street ?? ""; $("#fHouse").value = f?.house ?? ""; $("#fErr").textContent = "";
+  $("#dlg").showModal(); suggest("city"); suggest("street");
+}
+$("#fCity").addEventListener("change", () => suggest("street"));
+$("#fStreet").addEventListener("change", () => suggest("house"));
+$("#fHouse").addEventListener("focus", () => suggest("house"));
+$("#add").onclick = () => openForm();
+$("#cancel").onclick = () => $("#dlg").close();
+$("#refresh").onclick = loadAll;
+$("#account").onclick = async () => {
+  if (!currentUser()) { location.href = "/login.html"; return; }
+  if (!confirm("Вийти з акаунта?")) return;
+  try { await api("logout", {}, {method: "POST"}); } catch {}
+  clearSession();
+  for (const k of Object.keys(results)) delete results[k];
+  renderAccount();
+  await loadAll();
+};
+$("#form").addEventListener("submit", async () => {
+  const f = {id: editId || uuid(), name:$("#fName").value.trim(), city:$("#fCity").value.trim(), street:$("#fStreet").value.trim(), house:$("#fHouse").value.trim()};
+  try {
+    const saved = currentUser() ? await api("filters", {}, {method: "POST", body: JSON.stringify(f)}) : f;
+    const i = filters.findIndex(x => x.id === saved.id);
+    i < 0 ? filters.push(saved) : (filters[i] = saved);
+    writeLocal(filters);
+    render();
+    load(saved);
+  } catch (err) {
+    $("#fErr").textContent = err.message;
+    $("#dlg").showModal();
+  }
+});
+$("#list").addEventListener("click", async e => {
+  const ed = e.target.dataset.edit, del = e.target.dataset.del;
+  if (ed) openForm(filters.find(f => f.id === ed));
+  if (del && confirm("Видалити цю адресу?")) {
+    try {
+      if (currentUser()) await api("filters/" + encodeURIComponent(del), {}, {method: "DELETE"});
+      filters = filters.filter(f => f.id !== del);
+      writeLocal(filters);
+      delete results[del];
+      render();
+    } catch (err) { alert(err.message); }
+  }
+});
+
+renderAccount();
+loadAll(); setInterval(loadAll, 5 * 60 * 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadAll(); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+</script>
+</body>
+</html>

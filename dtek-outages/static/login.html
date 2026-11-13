@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вхід — Світло</title>
+<meta name="theme-color" content="#1b2a41">
+<link rel="icon" href="/icon.svg">
+<style>
+:root{--bg:#edf1f4;--card:#fff;--ink:#101c2c;--mute:#5b6b7d;--off:#1b2a41;--now:#f2a900;--line:#d5dde5}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1520;--card:#162233;--ink:#e8eef4;--mute:#92a3b5;--off:#05090f;--line:#2a3a4f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:640px;margin:0 auto;padding:16px}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+h1{font-size:1.6rem;margin:0}
+h1 a{color:inherit;text-decoration:none}
+h2{font-size:1.1rem;margin:0}
+a.btn,button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:8px 12px;cursor:pointer;text-decoration:none}
+button.primary{background:var(--off);color:#fff;border-color:var(--off)}
+button:focus-visible,input:focus-visible,a.btn:focus-visible{outline:3px solid var(--now);outline-offset:2px}
+.card{background:var(--card);border-radius:14px;padding:16px;margin-bottom:12px;border:1px solid var(--line)}
+.row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.err{color:#b3261e;font-size:.9rem;min-height:1.2em}
+.note{color:var(--mute);font-size:.85rem}
+form{display:grid;gap:10px;margin-top:12px}
+label{display:grid;gap:4px;font-size:.9rem;color:var(--mute)}
+input{font:inherit;padding:10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+</style>
+</head>
+<body>
+<main>
+  <header><h1><a href="/">Світло</a></h1><a class="btn" href="/">До графіка</a></header>
+  <p class="note">Без входу адреси лишаються лише на цьому пристрої. Після входу вони зберігаються в акаунті і тут.</p>
+  <section class="card">
+    <h2>Увійти</h2>
+    <form id="login">
+      <label>Нік<input name="nickname" required maxlength="32" autocomplete="username"></label>
+      <label>Пароль<input name="password" type="password" required autocomplete="current-password"></label>
+      <div id="loginErr" class="err"></div>
+      <div class="row"><button class="primary">Увійти</button></div>
+    </form>
+  </section>
+  <section class="card">
+    <h2>Реєстрація</h2>
+    <form id="reg">
+      <label>Нік<input name="nickname" required minlength="2" maxlength="32" autocomplete="username"></label>
+      <label>Пароль<input name="password" type="password" required minlength="6" maxlength="128" autocomplete="new-password"></label>
+      <div id="regErr" class="err"></div>
+      <div class="row"><button class="primary">Створити акаунт</button></div>
+    </form>
+  </section>
+</main>
+<script>
+const APP_TOKEN_KEY = "dtek.token";
+const SESSION_KEY = "dtek.session";
+const USER_KEY = "dtek.user";
+
+function enter(data) {
+  localStorage.setItem(SESSION_KEY, data.token);
+  localStorage.setItem(USER_KEY, JSON.stringify(data.user));
+  location.href = "/";
+}
+
+async function api(path, body, retried) {
+  const headers = new Headers({"Content-Type": "application/json"});
+  const appToken = localStorage.getItem(APP_TOKEN_KEY);
+  if (appToken) headers.set("X-App-Token", appToken);
+  const r = await fetch("/api/" + path, {method: "POST", headers, body: JSON.stringify(body)});
+  const text = await r.text();
+  let j = null;
+  if (text) { try { j = JSON.parse(text); } catch { j = null; } }
+  if (!retried && r.status === 401 && (j?.code === "app" || j?.detail === "Немає доступу")) {
+    const entered = prompt("Код доступу");
+    if (!entered) throw new Error("Немає доступу");
+    localStorage.setItem(APP_TOKEN_KEY, entered.trim());
+    return api(path, body, true);
+  }
+  if (!r.ok) throw new Error((j && typeof j.detail === "string" && j.detail) || `Помилка ${r.status}`);
+  return j;
+}
+
+async function submit(form, errId, path) {
+  const err = document.getElementById(errId);
+  err.textContent = "";
+  const data = Object.fromEntries(new FormData(form));
+  try { enter(await api(path, {nickname: data.nickname.trim(), password: data.password})); }
+  catch (e) { err.textContent = e.message; }
+}
+
+document.getElementById("login").addEventListener("submit", e => { e.preventDefault(); submit(e.target, "loginErr", "login"); });
+document.getElementById("reg").addEventListener("submit", e => { e.preventDefault(); submit(e.target, "regErr", "register"); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+</script>
+</body>
+</html>

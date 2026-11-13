@@ -1,0 +1,472 @@
+"""Світло: міні-сервер, що читає графіки ДТЕК Київські регіональні мережі.
+
+Сайт ДТЕК закритий WAF і CSRF, тому ми відкриваємо справжній Chromium (Playwright),
+а запити до /ua/ajax робимо з контексту самої сторінки (fetch усередині браузера).
+"""
+from __future__ import annotations
+
+import asyncio, hashlib, hmac, os, re, secrets, sqlite3, time, uuid
+from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from fastapi import Body, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from playwright.async_api import async_playwright
+
+BASE = "https://www.dtek-krem.com.ua"
+PAGE = f"{BASE}/ua/shutdowns"
+TZ = ZoneInfo("Europe/Kyiv")
+TTL = int(os.getenv("CACHE_TTL", "600"))          # кеш графіка, секунди
+SESSION_TTL = 1800                                 # як часто перевідкривати сторінку
+HEADLESS = os.getenv("HEADLESS", "1") != "0"       # HEADLESS=0, якщо WAF блокує headless
+APP_TOKEN = os.getenv("APP_TOKEN", "")
+DB_PATH = Path(os.getenv("DB_PATH", Path(__file__).resolve().parent / "data" / "filters.db"))
+NICK_RE = re.compile(r"^[\w]{2,32}$")
+PW_ITERS = 120_000
+
+AJAX_JS = """
+async ({method, fields}) => {
+  const token = document.querySelector('meta[name="csrf-token"]')?.content || "";
+  const url = document.querySelector('meta[name="ajaxUrl"]')?.content || "/ua/ajax";
+  const body = new URLSearchParams();
+  body.append("method", method);
+  let i = 0;
+  for (const [k, v] of Object.entries(fields)) {
+    body.append(`data[${i}][name]`, k);
+    body.append(`data[${i}][value]`, v);
+    i++;
+  }
+  const r = await fetch(url, {
+    method: "POST", credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+      "X-Requested-With": "XMLHttpRequest",
+      "X-CSRF-Token": token,
+    },
+    body,
+  });
+  const text = await r.text();
+  try { return {ok: r.ok, status: r.status, json: JSON.parse(text)}; }
+  catch (e) { return {ok: false, status: r.status, text: text.slice(0, 300)}; }
+}
+"""
+
+
+class Dtek:
+    def __init__(self):
+        self.pw = self.browser = self.ctx = self.page = None
+        self.opened = 0.0
+        self.lock = asyncio.Lock()
+
+    async def start(self):
+        self.pw = await async_playwright().start()
+        args = os.getenv("CHROMIUM_ARGS", "").split()
+        if os.getenv("CHROMIUM_NO_SANDBOX", "0") == "1":
+            args.append("--no-sandbox")
+        if os.getenv("CHROMIUM_DISABLE_DEV_SHM", "0") == "1":
+            args.append("--disable-dev-shm-usage")
+        self.browser = await self.pw.chromium.launch(headless=HEADLESS, args=args)
+
+    async def stop(self):
+        if self.browser:
+            await self.browser.close()
+        if self.pw:
+            await self.pw.stop()
+
+    async def _open(self):
+        if self.ctx:
+            await self.ctx.close()
+        self.ctx = await self.browser.new_context(locale="uk-UA", timezone_id="Europe/Kyiv")
+        self.page = await self.ctx.new_page()
+        await self.page.goto(PAGE, wait_until="domcontentloaded", timeout=60000)
+        try:  # даємо WAF-скрипту час видати cookies
+            await self.page.wait_for_load_state("networkidle", timeout=20000)
+        except Exception:
+            pass
+        self.opened = time.time()
+
+    async def ajax(self, method: str, fields: dict | None = None):
+        async with self.lock:
+            last = "unknown"
+            for _ in range(2):
+                try:
+                    if not self.page or time.time() - self.opened > SESSION_TTL:
+                        await self._open()
+                    res = await self.page.evaluate(AJAX_JS, {"method": method, "fields": fields or {}})
+                    if res.get("ok") and res.get("json", {}).get("result", True):
+                        return res["json"]
+                    last = f"HTTP {res.get('status')}: {res.get('text') or res.get('json')}"
+                except Exception as e:  # noqa: BLE001
+                    last = repr(e)
+                self.opened = 0  # примусово перевідкрити сторінку й повторити
+            raise HTTPException(502, f"DTEK не відповів: {last}")
+
+
+dtek = Dtek()
+_cache: dict = {}
+
+
+async def cached(key, ttl, factory):
+    hit = _cache.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    val = await factory()
+    _cache[key] = (time.time(), val)
+    return val
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await dtek.start()
+    yield
+    await dtek.stop()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, detail: str, code: str | None = None):
+        self.status = status
+        self.detail = detail
+        self.code = code
+
+
+@app.exception_handler(ApiError)
+async def api_error_handler(_: Request, exc: ApiError):
+    body = {"detail": exc.detail}
+    if exc.code:
+        body["code"] = exc.code
+    return JSONResponse(body, status_code=exc.status)
+
+
+@app.middleware("http")
+async def require_token(request: Request, call_next):
+    if APP_TOKEN and request.url.path.startswith("/api/") and request.url.path != "/api/health":
+        got = request.headers.get("x-app-token", "")
+        if not secrets.compare_digest(got, APP_TOKEN):
+            return JSONResponse({"detail": "Немає доступу", "code": "app"}, status_code=401)
+    return await call_next(request)
+
+
+def _init_db(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            nickname TEXT NOT NULL,
+            nickname_key TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS sessions (
+            token TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS filters (
+            id TEXT PRIMARY KEY,
+            user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            city TEXT NOT NULL,
+            street TEXT NOT NULL,
+            house TEXT NOT NULL
+        )"""
+    )
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(filters)")}
+    if "user_id" not in cols:
+        conn.execute("ALTER TABLE filters ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_filters_user ON filters(user_id)")
+
+
+@contextmanager
+def _db():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        _init_db(conn)
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _bearer(request: Request) -> str:
+    header = request.headers.get("authorization", "")
+    if header.lower().startswith("bearer "):
+        return header[7:].strip()
+    return ""
+
+
+def user_from_request(request: Request) -> dict | None:
+    token = _bearer(request)
+    if not token:
+        return None
+    with _db() as conn:
+        row = conn.execute(
+            """SELECT u.id, u.nickname FROM sessions s
+               JOIN users u ON u.id = s.user_id WHERE s.token = ?""",
+            (token,),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def require_user(request: Request) -> dict:
+    user = user_from_request(request)
+    if not user:
+        raise ApiError(401, "Потрібен вхід", "auth")
+    return user
+
+
+def clean_nickname(raw) -> str:
+    nick = str(raw or "").strip()
+    if not NICK_RE.fullmatch(nick):
+        raise HTTPException(400, "Нік: від 2 до 32 символів, літери, цифри або _")
+    return nick
+
+
+def clean_password(raw) -> str:
+    password = str(raw or "")
+    if not 6 <= len(password) <= 128:
+        raise HTTPException(400, "Пароль має бути від 6 до 128 символів")
+    return password
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, PW_ITERS)
+    return f"pbkdf2${salt.hex()}${dk.hex()}"
+
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        kind, salt_hex, hash_hex = stored.split("$")
+        if kind != "pbkdf2":
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), PW_ITERS)
+        return hmac.compare_digest(dk.hex(), hash_hex)
+    except Exception:
+        return False
+
+
+def _public_user(row) -> dict:
+    return {"id": row["id"], "nickname": row["nickname"]}
+
+
+def _new_session(conn: sqlite3.Connection, user_id: str) -> str:
+    token = secrets.token_urlsafe(32)
+    conn.execute(
+        "INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)",
+        (token, user_id, datetime.now(TZ).isoformat()),
+    )
+    return token
+
+
+def register_user(nickname: str, password: str) -> dict:
+    nick = clean_nickname(nickname)
+    password = clean_password(password)
+    uid = str(uuid.uuid4())
+    password_hash = hash_password(password)
+    with _db() as conn:
+        first = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+        try:
+            conn.execute(
+                """INSERT INTO users (id, nickname, nickname_key, password_hash, created_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (uid, nick, nick.casefold(), password_hash, datetime.now(TZ).isoformat()),
+            )
+        except sqlite3.IntegrityError:
+            raise HTTPException(409, "Такий нік уже зайнятий")
+        if first:
+            # Адреси, збережені до появи акаунтів, дістаються першому користувачу.
+            conn.execute("UPDATE filters SET user_id = ? WHERE user_id IS NULL", (uid,))
+        token = _new_session(conn, uid)
+    return {"token": token, "user": {"id": uid, "nickname": nick}}
+
+
+def login_user(nickname: str, password: str) -> dict:
+    nick = clean_nickname(nickname)
+    password = str(password or "")
+    with _db() as conn:
+        row = conn.execute(
+            "SELECT id, nickname, password_hash FROM users WHERE nickname_key = ?",
+            (nick.casefold(),),
+        ).fetchone()
+        stored = row["password_hash"] if row else None
+        user = _public_user(row) if row else None
+    if user is None or not verify_password(password, stored or ""):
+        raise HTTPException(401, "Невірний нік або пароль")
+    with _db() as conn:
+        token = _new_session(conn, user["id"])
+    return {"token": token, "user": user}
+
+
+def logout_user(request: Request) -> None:
+    token = _bearer(request)
+    if not token:
+        return
+    with _db() as conn:
+        conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+
+
+def _filter_fields(item: dict) -> tuple[str, str, str, str, str]:
+    fid = str(item.get("id") or "").strip() or str(uuid.uuid4())
+    name, city, street, house = (str(item.get(k) or "").strip() for k in ("name", "city", "street", "house"))
+    if not all((name, city, street, house)):
+        raise HTTPException(400, "Заповніть назву, населений пункт, вулицю і будинок")
+    if len(name) > 40:
+        raise HTTPException(400, "Назва задовга")
+    return fid, name, city, street, house
+
+
+def list_filters(user_id: str) -> list[dict]:
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT id, name, city, street, house FROM filters WHERE user_id = ? ORDER BY rowid",
+            (user_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def save_filter(user_id: str, item: dict) -> dict:
+    fid, name, city, street, house = _filter_fields(item)
+    with _db() as conn:
+        row = conn.execute("SELECT user_id FROM filters WHERE id = ?", (fid,)).fetchone()
+        if row is not None and row["user_id"] != user_id:
+            raise HTTPException(404, "Адресу не знайдено")
+        conn.execute(
+            """INSERT INTO filters (id, user_id, name, city, street, house)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 name = excluded.name, city = excluded.city,
+                 street = excluded.street, house = excluded.house
+               WHERE filters.user_id = excluded.user_id""",
+            (fid, user_id, name, city, street, house),
+        )
+    return {"id": fid, "name": name, "city": city, "street": street, "house": house}
+
+
+def delete_filter(user_id: str, fid: str) -> None:
+    with _db() as conn:
+        cur = conn.execute("DELETE FROM filters WHERE id = ? AND user_id = ?", (fid, user_id))
+        if cur.rowcount == 0:
+            raise HTTPException(404, "Адресу не знайдено")
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+@app.post("/api/register")
+def register(body: dict = Body(...)):
+    return register_user(body.get("nickname"), body.get("password"))
+
+
+@app.post("/api/login")
+def login(body: dict = Body(...)):
+    return login_user(body.get("nickname"), body.get("password"))
+
+
+@app.post("/api/logout", status_code=204)
+def logout(request: Request):
+    logout_user(request)
+
+
+@app.get("/api/me")
+def me(request: Request):
+    return require_user(request)
+
+
+@app.get("/api/filters")
+def filters(request: Request):
+    return list_filters(require_user(request)["id"])
+
+
+@app.post("/api/filters")
+def upsert_filter(request: Request, item: dict = Body(...)):
+    return save_filter(require_user(request)["id"], item)
+
+
+@app.delete("/api/filters/{fid}", status_code=204)
+def remove_filter(fid: str, request: Request):
+    delete_filter(require_user(request)["id"], fid)
+
+
+async def streets_map() -> dict:
+    data = await cached("streets", 86400, lambda: dtek.ajax("getStreets"))
+    return data.get("streets") or {}
+
+
+async def street_payload(city: str, street: str) -> dict:
+    async def load():
+        now = datetime.now(TZ).strftime("%d.%m.%Y %H:%M")
+        return await dtek.ajax("getHomeNum", {"city": city, "street": street, "updateFact": now})
+    return await cached(("home", city, street), TTL, load)
+
+
+def normalize(resp: dict, house: str) -> dict:
+    houses = resp.get("data") or {}
+    info = houses.get(house)
+    if info is None:
+        info = next((v for k, v in houses.items() if k.strip().lower() == house.strip().lower()), None)
+    if info is None:
+        raise HTTPException(404, f"Будинок «{house}» не знайдено на цій вулиці")
+    reason = info.get("sub_type_reason") or []
+    group = reason[0] if reason else None
+    days = []
+    fact = resp.get("fact") or {}
+    for ts, groups in sorted((fact.get("data") or {}).items(), key=lambda kv: int(kv[0])):
+        hours = (groups or {}).get(group) or {}
+        slots = [hours.get(str(h), "yes") for h in range(1, 25)]
+        days.append({"date": datetime.fromtimestamp(int(ts), TZ).strftime("%Y-%m-%d"), "slots": slots})
+    now = datetime.now(TZ)
+    return {
+        "group": group,
+        "info": {k: info.get(k) for k in ("type", "sub_type", "start_date", "end_date", "sub_type_reason")},
+        "days": days,
+        "updated": fact.get("update"),
+        "now": {"date": now.strftime("%Y-%m-%d"), "minute": now.hour * 60 + now.minute},
+    }
+
+
+@app.get("/api/cities")
+async def cities():
+    return sorted((await streets_map()).keys())
+
+
+@app.get("/api/streets")
+async def streets(city: str):
+    return sorted((await streets_map()).get(city, []))
+
+
+@app.get("/api/houses")
+async def houses(city: str, street: str):
+    resp = await street_payload(city, street)
+    return sorted((resp.get("data") or {}).keys(), key=lambda s: (len(s), s))
+
+
+@app.get("/api/lookup")
+async def lookup(city: str = Query(...), street: str = Query(...), house: str = Query(...)):
+    return normalize(await street_payload(city, street), house)
+
+
+@app.get("/api/raw")  # для налагодження: сира відповідь ДТЕК
+async def raw(city: str, street: str):
+    return await street_payload(city, street)
+
+
+app.mount("/", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static"), html=True), name="static")
