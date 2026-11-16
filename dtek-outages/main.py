@@ -21,8 +21,9 @@ from playwright.async_api import async_playwright
 BASE = "https://www.dtek-krem.com.ua"
 PAGE = f"{BASE}/ua/shutdowns"
 TZ = ZoneInfo("Europe/Kyiv")
-TTL = int(os.getenv("CACHE_TTL", "3600"))          # кеш графіка, секунди
-STALE_RETRY = 120                                  # як скоро знову питати ДТЕК після збою
+TTL = int(os.getenv("CACHE_TTL", "3600"))          # як часто оновлювати збережений графік
+REFRESH_BACKOFF = 600                              # пауза після невдалого оновлення
+FETCH_TIMEOUT = 45                                 # скільки чекати ДТЕК, якщо збереженого графіка ще немає
 log = logging.getLogger("svitlo")
 SESSION_TTL = 1800                                 # як часто перевідкривати сторінку
 HEADLESS = os.getenv("HEADLESS", "1") != "0"       # HEADLESS=0, якщо WAF блокує headless
@@ -111,6 +112,8 @@ class Dtek:
 
 dtek = Dtek()
 _cache: dict = {}
+_refreshing: set = set()
+_next_refresh: dict = {}
 
 
 def _cache_id(key) -> str:
@@ -143,20 +146,41 @@ def _load_cache(key):
     return _cache[key]
 
 
+def _store_cache(key, payload) -> None:
+    _cache[key] = (time.time(), payload)
+    _save_cache(key, payload)
+
+
+def _schedule_refresh(key, factory) -> None:
+    if key in _refreshing or time.time() < _next_refresh.get(key, 0):
+        return
+    _refreshing.add(key)
+
+    async def run():
+        try:
+            val = await asyncio.wait_for(factory(), FETCH_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("ДТЕК не оновився, лишаю збережене: %s", str(exc)[:180])
+            _next_refresh[key] = time.time() + REFRESH_BACKOFF
+            return
+        _next_refresh.pop(key, None)
+        _store_cache(key, val)
+
+    task = asyncio.create_task(run())
+    task.add_done_callback(lambda _t: _refreshing.discard(key))
+
+
 async def cached(key, ttl, factory):
     hit = _cache.get(key) or _load_cache(key)
-    if hit and time.time() - hit[0] < ttl:
+    if hit:
+        if time.time() - hit[0] >= ttl:
+            _schedule_refresh(key, factory)
         return hit[1]
     try:
-        val = await factory()
-    except HTTPException as exc:
-        if not hit:
-            raise
-        log.warning("ДТЕК недоступний, віддаю збережену відповідь: %s", str(exc.detail)[:180])
-        _cache[key] = (time.time() - ttl + STALE_RETRY, hit[1])
-        return hit[1]
-    _cache[key] = (time.time(), val)
-    _save_cache(key, val)
+        val = await asyncio.wait_for(factory(), FETCH_TIMEOUT)
+    except asyncio.TimeoutError:
+        raise HTTPException(502, "DTEK не відповів вчасно")
+    _store_cache(key, val)
     return val
 
 
