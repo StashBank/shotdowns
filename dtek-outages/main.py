@@ -21,13 +21,14 @@ from playwright.async_api import async_playwright
 BASE = "https://www.dtek-krem.com.ua"
 PAGE = f"{BASE}/ua/shutdowns"
 TZ = ZoneInfo("Europe/Kyiv")
-TTL = int(os.getenv("CACHE_TTL", "3600"))          # як часто оновлювати збережений графік
-REFRESH_BACKOFF = 600                              # пауза після невдалого оновлення
+TTL = int(os.getenv("CACHE_TTL", "600"))           # як часто оновлювати збережений графік
+REFRESH_BACKOFF = 120                              # пауза після невдалого оновлення
 FETCH_TIMEOUT = 45                                 # скільки чекати ДТЕК, якщо збереженого графіка ще немає
 log = logging.getLogger("svitlo")
 SESSION_TTL = 1800                                 # як часто перевідкривати сторінку
 HEADLESS = os.getenv("HEADLESS", "1") != "0"       # HEADLESS=0, якщо WAF блокує headless
 APP_TOKEN = os.getenv("APP_TOKEN", "")
+PUSH_TOKEN = os.getenv("PUSH_TOKEN", "")
 DB_PATH = Path(os.getenv("DB_PATH", Path(__file__).resolve().parent / "data" / "filters.db"))
 NICK_RE = re.compile(r"^[\w]{2,32}$")
 PW_ITERS = 120_000
@@ -66,14 +67,35 @@ class Dtek:
         self.opened = 0.0
         self.lock = asyncio.Lock()
 
-    async def start(self):
-        self.pw = await async_playwright().start()
+    def _chromium_args(self):
         args = os.getenv("CHROMIUM_ARGS", "").split()
         if os.getenv("CHROMIUM_NO_SANDBOX", "0") == "1":
             args.append("--no-sandbox")
         if os.getenv("CHROMIUM_DISABLE_DEV_SHM", "0") == "1":
             args.append("--disable-dev-shm-usage")
-        self.browser = await self.pw.chromium.launch(headless=HEADLESS, args=args)
+        return [a for a in args if a]
+
+    async def _launch(self):
+        self.browser = await self.pw.chromium.launch(headless=HEADLESS, args=self._chromium_args())
+
+    async def start(self):
+        self.pw = await async_playwright().start()
+        self.relaunched_at = 0.0
+        await self._launch()
+
+    async def _relaunch(self):
+        if time.time() - self.relaunched_at < 60:
+            return
+        self.relaunched_at = time.time()
+        for obj in (self.ctx, self.browser):
+            if obj:
+                try:
+                    await obj.close()
+                except Exception:
+                    pass
+        self.ctx = self.page = None
+        self.opened = 0
+        await self._launch()
 
     async def stop(self):
         if self.browser:
@@ -96,7 +118,7 @@ class Dtek:
     async def ajax(self, method: str, fields: dict | None = None):
         async with self.lock:
             last = "unknown"
-            for _ in range(2):
+            for attempt in range(2):
                 try:
                     if not self.page or time.time() - self.opened > SESSION_TTL:
                         await self._open()
@@ -106,14 +128,19 @@ class Dtek:
                     last = f"HTTP {res.get('status')}: {res.get('text') or res.get('json')}"
                 except Exception as e:  # noqa: BLE001
                     last = repr(e)
+                if attempt == 0 and "_Incapsula" in last:
+                    await self._relaunch()
                 self.opened = 0  # примусово перевідкрити сторінку й повторити
-            raise HTTPException(502, f"DTEK не відповів: {last}")
+            if "_Incapsula" in last:
+                raise HTTPException(502, "ДТЕК закрив доступ із сервера")
+            raise HTTPException(502, f"DTEK не відповів: {last[:180]}")
 
 
 dtek = Dtek()
 _cache: dict = {}
 _refreshing: set = set()
 _next_refresh: dict = {}
+_dtek_down_until = 0.0
 
 
 def _cache_id(key) -> str:
@@ -151,6 +178,23 @@ def _store_cache(key, payload) -> None:
     _save_cache(key, payload)
 
 
+def _covers_today(payload) -> bool:
+    """Графік без сьогоднішньої дати не можна показувати як актуальний."""
+    if not isinstance(payload, dict):
+        return True
+    fact = payload.get("fact")
+    if not isinstance(fact, dict) or "data" not in fact:
+        return True
+    today = datetime.now(TZ).date()
+    for ts in fact.get("data") or {}:
+        try:
+            if datetime.fromtimestamp(int(ts), TZ).date() == today:
+                return True
+        except (TypeError, ValueError, OSError):
+            continue
+    return False
+
+
 def _schedule_refresh(key, factory) -> None:
     if key in _refreshing or time.time() < _next_refresh.get(key, 0):
         return
@@ -160,7 +204,8 @@ def _schedule_refresh(key, factory) -> None:
         try:
             val = await asyncio.wait_for(factory(), FETCH_TIMEOUT)
         except Exception as exc:  # noqa: BLE001
-            log.warning("ДТЕК не оновився, лишаю збережене: %s", str(exc)[:180])
+            detail = getattr(exc, "detail", None) or repr(exc)
+            log.warning("ДТЕК не оновився, лишаю збережене: %s", str(detail)[:180])
             _next_refresh[key] = time.time() + REFRESH_BACKOFF
             return
         _next_refresh.pop(key, None)
@@ -172,13 +217,26 @@ def _schedule_refresh(key, factory) -> None:
 
 async def cached(key, ttl, factory):
     hit = _cache.get(key) or _load_cache(key)
-    if hit:
-        if time.time() - hit[0] >= ttl:
-            _schedule_refresh(key, factory)
+    if PUSH_TOKEN and hit and _covers_today(hit[1]):
         return hit[1]
+    if hit and time.time() - hit[0] < ttl and _covers_today(hit[1]):
+        return hit[1]
+    if hit and _covers_today(hit[1]):
+        _schedule_refresh(key, factory)
+        return hit[1]
+    if PUSH_TOKEN:
+        raise HTTPException(502, "Графік ще не надійшов з домашнього комп’ютера")
+    global _dtek_down_until
+    if time.time() < _dtek_down_until:
+        raise HTTPException(502, "ДТЕК зараз не віддає графік на сервер")
     try:
         val = await asyncio.wait_for(factory(), FETCH_TIMEOUT)
-    except asyncio.TimeoutError:
+    except Exception as exc:  # noqa: BLE001
+        detail = getattr(exc, "detail", None) or repr(exc)
+        log.warning("ДТЕК не оновився: %s", str(detail)[:180])
+        _dtek_down_until = time.time() + REFRESH_BACKOFF
+        if isinstance(exc, HTTPException):
+            raise
         raise HTTPException(502, "DTEK не відповів вчасно")
     _store_cache(key, val)
     return val
@@ -211,7 +269,7 @@ async def api_error_handler(_: Request, exc: ApiError):
 
 @app.middleware("http")
 async def require_token(request: Request, call_next):
-    if APP_TOKEN and request.url.path.startswith("/api/") and request.url.path != "/api/health":
+    if APP_TOKEN and request.url.path.startswith("/api/") and request.url.path != "/api/health" and not request.url.path.startswith("/api/ingest"):
         got = request.headers.get("x-app-token", "")
         if not secrets.compare_digest(got, APP_TOKEN):
             return JSONResponse({"detail": "Немає доступу", "code": "app"}, status_code=401)
@@ -574,6 +632,44 @@ async def streets(city: str):
 async def houses(city: str, street: str):
     resp = await street_payload(city, street)
     return sorted((resp.get("data") or {}).keys(), key=lambda s: (len(s), s))
+
+
+def _require_push(request: Request) -> None:
+    if not PUSH_TOKEN:
+        raise HTTPException(503, "Прийом графіка з дому не налаштовано")
+    got = request.headers.get("x-push-token", "")
+    if not secrets.compare_digest(got, PUSH_TOKEN):
+        raise HTTPException(401, "Немає доступу")
+
+
+@app.get("/api/ingest/targets")
+def ingest_targets(request: Request):
+    _require_push(request)
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT city, street FROM filters WHERE city != '' AND street != '' ORDER BY city, street"
+        ).fetchall()
+    return [{"city": row["city"], "street": row["street"]} for row in rows]
+
+
+@app.post("/api/ingest")
+def ingest(request: Request, body: dict = Body(...)):
+    _require_push(request)
+    city = str(body.get("city") or "").strip()
+    street = str(body.get("street") or "").strip()
+    payload = body.get("payload")
+    if not city or not street or not isinstance(payload, dict):
+        raise HTTPException(400, "Потрібні city, street і payload")
+    fact = payload.get("fact")
+    if not isinstance(fact, dict) or not isinstance(fact.get("data"), dict) or not isinstance(payload.get("data"), dict):
+        raise HTTPException(400, "Це не графік ДТЕК")
+    if len(json.dumps(payload)) > 1_500_000:
+        raise HTTPException(413, "Графік завеликий")
+    _store_cache(("home", city, street), payload)
+    global _dtek_down_until
+    _dtek_down_until = 0.0
+    log.info("Графік з дому збережено: %s, %s", city, street)
+    return {"ok": True}
 
 
 @app.get("/api/lookup")

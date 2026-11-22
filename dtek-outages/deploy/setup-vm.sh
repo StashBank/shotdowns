@@ -47,8 +47,9 @@ if [[ ! -f /etc/svitlo.env ]]; then
   umask 077
   cat > /etc/svitlo.env <<EOF
 APP_TOKEN=${token}
+PUSH_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
 HEADLESS=1
-CACHE_TTL=3600
+CACHE_TTL=600
 CHROMIUM_NO_SANDBOX=1
 CHROMIUM_DISABLE_DEV_SHM=1
 DB_PATH=${APP_DIR}/data/filters.db
