@@ -109,11 +109,20 @@ fun AddressEditor(state: UiState, vm: ScheduleViewModel) {
         }
         Button(
             onClick = vm::saveEditor,
+            enabled = !editor.busy,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 12.dp),
         ) {
-            Text("Зберегти")
+            if (editor.busy) {
+                CircularProgressIndicator(
+                    Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                )
+            } else {
+                Text("Зберегти")
+            }
         }
     }
 }

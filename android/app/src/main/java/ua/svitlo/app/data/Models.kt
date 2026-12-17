@@ -41,9 +41,38 @@ data class CachedSchedule(
 )
 
 @Serializable
+data class AccountUser(
+    val id: String,
+    val nickname: String,
+)
+
+@Serializable
+data class AuthResponse(
+    val token: String,
+    val user: AccountUser,
+)
+
+@Serializable
+data class Credentials(
+    val nickname: String,
+    val password: String,
+)
+
+@Serializable
+data class PasswordChange(
+    val current_password: String,
+    val new_password: String,
+)
+
+@Serializable
 data class Persisted(
     val addresses: List<Address> = emptyList(),
     val schedules: Map<String, CachedSchedule> = emptyMap(),
     val streets: Map<String, List<String>> = emptyMap(),
     val streetsSavedAt: Long = 0,
+    val sessionToken: String = "",
+    val userId: String = "",
+    val nickname: String = "",
+    val appToken: String = "",
+    val guestAddresses: List<Address> = emptyList(),
 )

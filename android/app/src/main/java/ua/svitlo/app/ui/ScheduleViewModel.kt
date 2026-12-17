@@ -17,11 +17,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import ua.svitlo.app.data.AccountUser
 import ua.svitlo.app.data.Address
+import ua.svitlo.app.data.ApiException
+import ua.svitlo.app.data.AuthResponse
 import ua.svitlo.app.data.CachedSchedule
 import ua.svitlo.app.data.Persisted
 import ua.svitlo.app.data.Store
+import ua.svitlo.app.data.SvitloApi
 import ua.svitlo.app.dtek.DtekClient
 import ua.svitlo.app.dtek.DtekException
 import ua.svitlo.app.dtek.HouseNotFound
@@ -34,12 +40,17 @@ import kotlin.coroutines.coroutineContext
 class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private val store = Store(app)
     private val client = DtekClient(app)
+    private val api = SvitloApi()
     private val ready = CompletableDeferred<Unit>()
     private val stateFlow = MutableStateFlow(UiState())
+    private val accountLock = Mutex()
+    private val scheduleCache = LinkedHashMap<String, CachedSchedule>()
     private var refreshJob: Job? = null
     private var houseJob: Job? = null
     private var generation = 0
     private var saving = false
+    private var sessionToken = ""
+    private var appToken = ""
 
     val state: StateFlow<UiState> = stateFlow.asStateFlow()
     val webView: WebView get() = client.webView
@@ -69,7 +80,9 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             EditorUi(address.id, address.name, address.city, address.street, address.house)
         }
-        stateFlow.update { it.copy(editor = editor, houseOptions = emptyList(), housesLoading = false) }
+        stateFlow.update {
+            it.copy(editor = editor, auth = null, cabinet = null, houseOptions = emptyList(), housesLoading = false)
+        }
         viewModelScope.launch {
             ready.await()
             ensureStreets()
@@ -120,6 +133,106 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         requestHouses(editor.city, editor.street)
     }
 
+    fun openAuth() {
+        houseJob?.cancel()
+        stateFlow.update {
+            it.copy(
+                editor = null,
+                cabinet = null,
+                houseOptions = emptyList(),
+                housesLoading = false,
+                auth = AuthUi(appToken = appToken),
+            )
+        }
+    }
+
+    fun closeAuth() {
+        stateFlow.update { it.copy(auth = null) }
+    }
+
+    fun openAccount() {
+        if (stateFlow.value.user == null) {
+            openAuth()
+            return
+        }
+        houseJob?.cancel()
+        stateFlow.update {
+            it.copy(editor = null, auth = null, cabinet = CabinetUi(), houseOptions = emptyList(), housesLoading = false)
+        }
+    }
+
+    fun closeAccount() {
+        stateFlow.update { it.copy(cabinet = null) }
+    }
+
+    fun onLoginNick(value: String) = updateAuth { it.copy(loginNick = value.take(32), loginError = null) }
+
+    fun onLoginPassword(value: String) = updateAuth { it.copy(loginPassword = value.take(128), loginError = null) }
+
+    fun onRegisterNick(value: String) = updateAuth { it.copy(registerNick = value.take(32), registerError = null) }
+
+    fun onRegisterPassword(value: String) = updateAuth { it.copy(registerPassword = value.take(128), registerError = null) }
+
+    fun onAppToken(value: String) = updateAuth { it.copy(appToken = value.take(128), loginError = null, registerError = null) }
+
+    fun onCurrentPassword(value: String) = updateCabinet { it.copy(currentPassword = value.take(128), error = null, ok = null) }
+
+    fun onNewPassword(value: String) = updateCabinet { it.copy(newPassword = value.take(128), error = null, ok = null) }
+
+    fun onConfirmPassword(value: String) = updateCabinet { it.copy(confirmPassword = value.take(128), error = null, ok = null) }
+
+    fun submitLogin() = submitCredentials(register = false)
+
+    fun submitRegister() = submitCredentials(register = true)
+
+    fun changePassword() {
+        val form = stateFlow.value.cabinet ?: return
+        if (form.busy) return
+        if (form.newPassword != form.confirmPassword) {
+            updateCabinet { it.copy(error = "Нові паролі не збігаються", ok = null) }
+            return
+        }
+        updateCabinet { it.copy(busy = true, error = null, ok = null) }
+        viewModelScope.launch {
+            try {
+                ready.await()
+                val token = sessionToken
+                val access = appToken
+                withContext(Dispatchers.IO) {
+                    api.changePassword(token, access, form.currentPassword, form.newPassword)
+                }
+                stateFlow.update { state ->
+                    if (state.cabinet == null) state else state.copy(cabinet = CabinetUi(ok = "Пароль змінено"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is ApiException && e.code == "auth") {
+                    dropSession()
+                    stateFlow.update { it.copy(banner = "Потрібен вхід") }
+                } else {
+                    updateCabinet { it.copy(busy = false, error = apiMessage(e), ok = null) }
+                }
+            }
+        }
+    }
+
+    fun logout() {
+        val token = sessionToken
+        val access = appToken
+        viewModelScope.launch {
+            ready.await()
+            accountLock.withLock {
+                sessionToken = ""
+                restoreGuest()
+                persist()
+            }
+            withContext(Dispatchers.IO) {
+                runCatching { if (token.isNotBlank()) api.logout(token, access) }
+            }
+        }
+    }
+
     fun saveEditor() {
         if (saving) return
         val editor = stateFlow.value.editor ?: return
@@ -132,29 +245,51 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         saving = true
+        updateEditor { it.copy(busy = true, error = null) }
         val existing = stateFlow.value.cards.firstOrNull { it.address.id == editor.id }
         val id = editor.id ?: UUID.randomUUID().toString()
         val address = Address(id, name, city, street, house)
-        val samePlace = existing?.address?.city == city &&
-            existing.address.street == street &&
-            existing.address.house == house
-        val card = if (existing != null && samePlace) {
-            existing.copy(address = address, loading = true, error = null)
-        } else {
-            CardUi(address = address, loading = true)
-        }
-        val cards = stateFlow.value.cards.toMutableList()
-        val index = cards.indexOfFirst { it.address.id == id }
-        if (index >= 0) cards[index] = card else cards += card
         houseJob?.cancel()
-        stateFlow.update {
-            it.copy(editor = null, houseOptions = emptyList(), housesLoading = false, cards = cards)
-        }
         viewModelScope.launch {
             try {
                 ready.await()
-                persist()
+                accountLock.withLock {
+                    val saved = if (sessionToken.isNotBlank()) {
+                        val token = sessionToken
+                        val access = appToken
+                        withContext(Dispatchers.IO) { api.saveFilter(token, access, address) }
+                    } else {
+                        address
+                    }
+                    val samePlace = existing?.address?.city == saved.city &&
+                        existing.address.street == saved.street &&
+                        existing.address.house == saved.house
+                    val card = if (existing != null && samePlace) {
+                        existing.copy(address = saved, loading = true, error = null)
+                    } else {
+                        CardUi(address = saved, loading = true)
+                    }
+                    val cards = stateFlow.value.cards.toMutableList()
+                    val index = cards.indexOfFirst { it.address.id == saved.id }
+                    if (index >= 0) cards[index] = card else cards += card
+                    stateFlow.update { state ->
+                        val guest = if (state.user == null) cards.map { it.address } else state.guestAddresses
+                        state.copy(
+                            editor = null,
+                            houseOptions = emptyList(),
+                            housesLoading = false,
+                            cards = cards,
+                            guestAddresses = guest,
+                        )
+                    }
+                    persist()
+                }
                 startRefresh(city to street)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is ApiException && e.code == "auth") dropSession()
+                updateEditor { it.copy(busy = false, error = apiMessage(e)) }
             } finally {
                 saving = false
             }
@@ -162,10 +297,29 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun delete(id: String) {
-        stateFlow.update { state -> state.copy(cards = state.cards.filterNot { it.address.id == id }) }
         viewModelScope.launch {
             ready.await()
-            persist()
+            try {
+                accountLock.withLock {
+                    if (sessionToken.isNotBlank()) {
+                        val token = sessionToken
+                        val access = appToken
+                        withContext(Dispatchers.IO) { api.deleteFilter(token, access, id) }
+                    }
+                    scheduleCache.remove(id)
+                    stateFlow.update { state ->
+                        val cards = state.cards.filterNot { it.address.id == id }
+                        val guest = if (state.user == null) cards.map { it.address } else state.guestAddresses
+                        state.copy(cards = cards, guestAddresses = guest)
+                    }
+                    persist()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e is ApiException && e.code == "auth") dropSession()
+                stateFlow.update { it.copy(banner = apiMessage(e)) }
+            }
         }
     }
 
@@ -190,11 +344,12 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun doRefresh(only: Pair<String, String>?) {
+        val accountNote = syncAccountList()
         val targets = stateFlow.value.cards.map { it.address }.filter { address ->
             only == null || (address.city to address.street) == only
         }
         if (targets.isEmpty()) {
-            stateFlow.update { it.copy(banner = null, refreshedAt = System.currentTimeMillis()) }
+            stateFlow.update { it.copy(banner = accountNote, refreshedAt = System.currentTimeMillis()) }
             return
         }
         if (!online()) {
@@ -202,7 +357,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             val kept = stateFlow.value.cards.any { it.address.id in targets.map { addr -> addr.id } && it.schedule != null }
             stateFlow.update {
                 it.copy(
-                    banner = if (kept) OFFLINE_BANNER else null,
+                    banner = joinNotes(accountNote, if (kept) OFFLINE_BANNER else null),
                     refreshedAt = System.currentTimeMillis(),
                 )
             }
@@ -253,7 +408,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         val stale = stateFlow.value.cards.any { it.fromCache }
         stateFlow.update {
             it.copy(
-                banner = if (stale) STALE_BANNER else null,
+                banner = joinNotes(accountNote, if (stale) STALE_BANNER else null),
                 refreshedAt = System.currentTimeMillis(),
             )
         }
@@ -321,14 +476,23 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun loadFromDisk() {
         try {
             val data = withContext(Dispatchers.IO) { store.read() }
+            sessionToken = data.sessionToken
+            appToken = data.appToken
+            scheduleCache.clear()
+            scheduleCache.putAll(data.schedules)
+            val signedIn = data.sessionToken.isNotBlank() && data.userId.isNotBlank()
+            val guest = if (signedIn) data.guestAddresses else data.guestAddresses.ifEmpty { data.addresses }
+            val shown = if (signedIn) data.addresses else guest
             stateFlow.update { state ->
                 state.copy(
-                    cards = data.addresses.map { address ->
+                    cards = shown.map { address ->
                         val cached = data.schedules[address.id]
                         CardUi(address = address, schedule = cached?.schedule, savedAt = cached?.savedAt ?: 0)
                     },
                     streets = data.streets,
                     streetsSavedAt = data.streetsSavedAt,
+                    user = if (signedIn) AccountUser(data.userId, data.nickname) else null,
+                    guestAddresses = guest,
                 )
             }
         } catch (e: CancellationException) {
@@ -341,17 +505,172 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun persist() {
+        syncScheduleCache(stateFlow.value.cards)
         val state = stateFlow.value
+        val user = state.user
         val data = Persisted(
             addresses = state.cards.map { it.address },
-            schedules = state.cards.mapNotNull { card ->
-                val schedule = card.schedule ?: return@mapNotNull null
-                card.address.id to CachedSchedule(schedule, card.savedAt)
-            }.toMap(),
+            schedules = scheduleCache.toMap(),
             streets = state.streets,
             streetsSavedAt = state.streetsSavedAt,
+            sessionToken = sessionToken,
+            userId = user?.id.orEmpty(),
+            nickname = user?.nickname.orEmpty(),
+            appToken = appToken,
+            guestAddresses = if (user == null) state.cards.map { it.address } else state.guestAddresses,
         )
         withContext(Dispatchers.IO) { store.write(data) }
+    }
+
+    private fun syncScheduleCache(cards: List<CardUi>) {
+        for (card in cards) {
+            val schedule = card.schedule
+            if (schedule != null) {
+                scheduleCache[card.address.id] = CachedSchedule(schedule, card.savedAt)
+            } else if (!card.loading) {
+                scheduleCache.remove(card.address.id)
+            }
+        }
+    }
+
+    private fun submitCredentials(register: Boolean) {
+        val auth = stateFlow.value.auth ?: return
+        if (auth.busy) return
+        val nickname = (if (register) auth.registerNick else auth.loginNick).trim()
+        val password = if (register) auth.registerPassword else auth.loginPassword
+        updateAuth {
+            it.copy(
+                busy = true,
+                pending = if (register) "register" else "login",
+                loginError = null,
+                registerError = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                ready.await()
+                val access = auth.appToken.trim().ifBlank { appToken }
+                val result = withContext(Dispatchers.IO) {
+                    if (register) api.register(nickname, password, access) else api.login(nickname, password, access)
+                }
+                accountLock.withLock { acceptSession(result, access) }
+                startRefresh(null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val ask = e is ApiException && e.code == "app"
+                updateAuth { form ->
+                    val message = apiMessage(e)
+                    if (register) {
+                        form.copy(busy = false, pending = null, askAppToken = form.askAppToken || ask, registerError = message)
+                    } else {
+                        form.copy(busy = false, pending = null, askAppToken = form.askAppToken || ask, loginError = message)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun acceptSession(result: AuthResponse, access: String) {
+        sessionToken = result.token
+        if (access.isNotBlank()) appToken = access
+        stateFlow.update { it.copy(user = result.user, auth = null, cabinet = null) }
+        persist()
+    }
+
+    private suspend fun syncAccountList(): String? {
+        if (sessionToken.isBlank() || stateFlow.value.user == null) return null
+        return try {
+            accountLock.withLock { pullFiltersLocked() }
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            when (e.code) {
+                "auth" -> {
+                    dropSession()
+                    "Потрібен вхід"
+                }
+                "app" -> "Немає доступу. Вкажіть код доступу під час входу."
+                else -> null
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "filters: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun pullFiltersLocked() {
+        val token = sessionToken
+        if (token.isBlank()) return
+        val access = appToken
+        var remote = withContext(Dispatchers.IO) { api.listFilters(token, access) }
+        val known = remote.map { it.id }.toMutableSet()
+        val pending = guestFiltersToUpload(stateFlow.value.guestAddresses, known)
+        val left = mutableListOf<Address>()
+        for (address in pending) {
+            try {
+                val saved = withContext(Dispatchers.IO) { api.saveFilter(token, access, address) }
+                remote = remote + saved
+                known += saved.id
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                if (e.code == "auth" || e.code == "app") throw e
+                left += address
+            } catch (_: Exception) {
+                left += address
+            }
+        }
+        val cache = scheduleCache.toMap()
+        stateFlow.update { state ->
+            state.copy(
+                guestAddresses = left,
+                cards = applyRemoteAddresses(state.cards, remote, cache),
+            )
+        }
+        persist()
+    }
+
+    private suspend fun dropSession() {
+        sessionToken = ""
+        restoreGuest()
+        persist()
+    }
+
+    private fun restoreGuest() {
+        val cache = scheduleCache.toMap()
+        stateFlow.update { state ->
+            state.copy(
+                user = null,
+                auth = null,
+                cabinet = null,
+                cards = applyRemoteAddresses(state.cards, state.guestAddresses, cache),
+                banner = null,
+            )
+        }
+    }
+
+    private fun updateAuth(block: (AuthUi) -> AuthUi) {
+        stateFlow.update { state ->
+            val auth = state.auth ?: return@update state
+            state.copy(auth = block(auth))
+        }
+    }
+
+    private fun updateCabinet(block: (CabinetUi) -> CabinetUi) {
+        stateFlow.update { state ->
+            val cabinet = state.cabinet ?: return@update state
+            state.copy(cabinet = block(cabinet))
+        }
+    }
+
+    private fun joinNotes(first: String?, second: String?): String? =
+        listOfNotNull(first, second).joinToString(" ").ifBlank { null }
+
+    private fun apiMessage(error: Throwable): String = when (error) {
+        is ApiException -> error.message ?: "Помилка ${error.status}"
+        else -> error.message?.takeIf { it.isNotBlank() } ?: "Немає з’єднання з інтернетом"
     }
 
     private fun updateCard(id: String, block: (CardUi) -> CardUi) {

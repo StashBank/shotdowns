@@ -1,10 +1,13 @@
 package ua.svitlo.app.ui
 
+import android.content.Intent
+import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +57,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TileMode
@@ -62,6 +67,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -110,7 +117,14 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
             vm.refresh()
         }
     }
-    BackHandler(enabled = state.editor != null) { vm.closeEditor() }
+    val overlay = state.editor != null || state.auth != null || state.cabinet != null
+    BackHandler(enabled = overlay) {
+        when {
+            state.editor != null -> vm.closeEditor()
+            state.auth != null -> vm.closeAuth()
+            else -> vm.closeAccount()
+        }
+    }
 
     var pendingDelete by remember { mutableStateOf<String?>(null) }
     pendingDelete?.let { id ->
@@ -133,7 +147,7 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
-            if (state.editor == null) {
+            if (!overlay) {
                 TopAppBar(
                     title = { Text("Світло", fontWeight = FontWeight.SemiBold) },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -141,6 +155,16 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                         titleContentColor = MaterialTheme.colorScheme.onBackground,
                     ),
                     actions = {
+                        TextButton(
+                            onClick = vm::openAccount,
+                            modifier = Modifier.widthIn(max = 140.dp),
+                        ) {
+                            Text(
+                                state.user?.nickname ?: "Увійти",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         if (state.refreshing) {
                             CircularProgressIndicator(
                                 Modifier
@@ -173,16 +197,26 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                 Modifier.fillMaxSize(),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                if (state.editor != null) {
-                    AddressEditor(state, vm)
-                } else {
-                    ScheduleList(
-                        state = state,
-                        now = now,
-                        onRefresh = vm::refresh,
-                        onEdit = vm::openEditor,
-                        onDelete = { pendingDelete = it },
-                    )
+                when {
+                    state.editor != null -> AddressEditor(state, vm)
+                    state.auth != null -> AuthScreen(state, vm)
+                    state.cabinet != null -> AccountScreen(state, vm)
+                    else -> Box(
+                        Modifier
+                            .widthIn(max = 640.dp)
+                            .fillMaxSize(),
+                    ) {
+                        ScheduleList(
+                            state = state,
+                            now = now,
+                            onRefresh = vm::refresh,
+                            onEdit = vm::openEditor,
+                            onDelete = { pendingDelete = it },
+                        )
+                        if (!state.showBrowser) {
+                            UpdateLink(Modifier.align(Alignment.BottomCenter))
+                        }
+                    }
                 }
             }
             AndroidView(
@@ -263,7 +297,7 @@ private fun ScheduleList(
                 start = 16.dp,
                 end = 16.dp,
                 top = 8.dp,
-                bottom = if (state.showBrowser) 400.dp else 24.dp,
+                bottom = if (state.showBrowser) 400.dp else 56.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -452,6 +486,30 @@ private fun Modifier.powerFill(power: Power): Modifier {
             ),
         )
     }
+}
+
+private const val UPDATE_URL =
+    "https://drive.google.com/file/d/12cAPBsucr23xFStY0_cMfN3EGUggdQoJ/view?usp=drive_link"
+
+@Composable
+private fun UpdateLink(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val palette = LocalSchedulePalette.current
+    Text(
+        "Оновити застосунок",
+        color = palette.mute,
+        fontSize = 13.sp,
+        textDecoration = TextDecoration.Underline,
+        textAlign = TextAlign.Center,
+        modifier = modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .clickable(role = Role.Button) {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(UPDATE_URL))
+                runCatching { context.startActivity(intent) }
+            }
+            .padding(vertical = 12.dp),
+    )
 }
 
 private fun footerText(state: UiState): String? {

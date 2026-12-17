@@ -1,5 +1,6 @@
 package ua.svitlo.app.ui
 
+import ua.svitlo.app.data.AccountUser
 import ua.svitlo.app.data.Address
 import ua.svitlo.app.data.Schedule
 
@@ -19,6 +20,29 @@ data class EditorUi(
     val street: String,
     val house: String,
     val error: String? = null,
+    val busy: Boolean = false,
+)
+
+data class AuthUi(
+    val loginNick: String = "",
+    val loginPassword: String = "",
+    val registerNick: String = "",
+    val registerPassword: String = "",
+    val appToken: String = "",
+    val askAppToken: Boolean = false,
+    val loginError: String? = null,
+    val registerError: String? = null,
+    val busy: Boolean = false,
+    val pending: String? = null,
+)
+
+data class CabinetUi(
+    val currentPassword: String = "",
+    val newPassword: String = "",
+    val confirmPassword: String = "",
+    val error: String? = null,
+    val ok: String? = null,
+    val busy: Boolean = false,
 )
 
 data class UiState(
@@ -32,4 +56,8 @@ data class UiState(
     val streetsSavedAt: Long = 0,
     val houseOptions: List<String> = emptyList(),
     val housesLoading: Boolean = false,
+    val user: AccountUser? = null,
+    val guestAddresses: List<Address> = emptyList(),
+    val auth: AuthUi? = null,
+    val cabinet: CabinetUi? = null,
 )
