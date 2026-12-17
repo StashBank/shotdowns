@@ -1,0 +1,465 @@
+package ua.svitlo.app.ui
+
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.TileMode
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.delay
+import ua.svitlo.app.data.DaySchedule
+import ua.svitlo.app.data.Schedule
+import ua.svitlo.app.dtek.KYIV
+import ua.svitlo.app.dtek.Power
+import ua.svitlo.app.dtek.Status
+import ua.svitlo.app.dtek.StatusKind
+import ua.svitlo.app.dtek.dayLabel
+import ua.svitlo.app.dtek.hourDescription
+import ua.svitlo.app.dtek.infoNote
+import ua.svitlo.app.dtek.scheduleNote
+import ua.svitlo.app.dtek.slotHalves
+import ua.svitlo.app.dtek.statusOf
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
+    val state by vm.state.collectAsStateWithLifecycle()
+    val now by produceState(initialValue = ZonedDateTime.now(KYIV)) {
+        while (true) {
+            value = ZonedDateTime.now(KYIV)
+            delay(30_000)
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) vm.refresh()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5 * 60 * 1000)
+            vm.refresh()
+        }
+    }
+    BackHandler(enabled = state.editor != null) { vm.closeEditor() }
+
+    var pendingDelete by remember { mutableStateOf<String?>(null) }
+    pendingDelete?.let { id ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Видалити цю адресу?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.delete(id)
+                    pendingDelete = null
+                }) { Text("Видалити") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Скасувати") }
+            },
+        )
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        topBar = {
+            if (state.editor == null) {
+                TopAppBar(
+                    title = { Text("Світло", fontWeight = FontWeight.SemiBold) },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        titleContentColor = MaterialTheme.colorScheme.onBackground,
+                    ),
+                    actions = {
+                        if (state.refreshing) {
+                            CircularProgressIndicator(
+                                Modifier
+                                    .padding(end = 8.dp)
+                                    .size(22.dp),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            IconButton(onClick = vm::refresh) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "Оновити")
+                            }
+                        }
+                        Button(
+                            onClick = { vm.openEditor(null) },
+                            modifier = Modifier.padding(end = 8.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) { Text("Додати") }
+                    },
+                )
+            }
+        },
+    ) { padding ->
+        Box(
+            Modifier
+                .padding(padding)
+                .fillMaxSize()
+                .clipToBounds(),
+        ) {
+            Box(
+                Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                if (state.editor != null) {
+                    AddressEditor(state, vm)
+                } else {
+                    ScheduleList(
+                        state = state,
+                        now = now,
+                        onRefresh = vm::refresh,
+                        onEdit = vm::openEditor,
+                        onDelete = { pendingDelete = it },
+                    )
+                }
+            }
+            AndroidView(
+                factory = {
+                    val web = vm.webView
+                    (web.parent as? ViewGroup)?.removeView(web)
+                    web.post { vm.markAttached() }
+                    web
+                },
+                update = { web ->
+                    vm.markAttached()
+                    val show = state.showBrowser
+                    web.isFocusable = show
+                    web.isFocusableInTouchMode = show
+                    web.importantForAccessibility = if (show) {
+                        View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                    } else {
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    }
+                },
+                modifier = if (state.showBrowser) {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(300.dp)
+                } else {
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(640.dp)
+                        .offset(y = 4000.dp)
+                },
+            )
+            if (state.showBrowser) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 300.dp)
+                        .fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 8.dp,
+                ) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Text(
+                            "ДТЕК перевіряє з’єднання. Якщо з’явиться перевірка, пройдіть її у вікні нижче.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        TextButton(onClick = vm::retry) { Text("Спробувати ще раз") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ScheduleList(
+    state: UiState,
+    now: ZonedDateTime,
+    onRefresh: () -> Unit,
+    onEdit: (String) -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    val palette = LocalSchedulePalette.current
+    val footer = footerText(state)
+    PullToRefreshBox(
+        isRefreshing = state.refreshing,
+        onRefresh = onRefresh,
+        modifier = Modifier
+            .widthIn(max = 640.dp)
+            .fillMaxWidth()
+            .fillMaxHeight(),
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 8.dp,
+                bottom = if (state.showBrowser) 400.dp else 24.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (footer != null) {
+                item {
+                    Text(footer, color = palette.mute, fontSize = 13.sp)
+                }
+            }
+            if (state.cards.isEmpty()) {
+                item {
+                    Text(
+                        "Додайте адресу, і графік буде тут одним дотиком.",
+                        color = palette.mute,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                    )
+                }
+            }
+            items(state.cards, key = { it.address.id }) { card ->
+                ScheduleCard(
+                    card = card,
+                    now = now,
+                    onEdit = { onEdit(card.address.id) },
+                    onDelete = { onDelete(card.address.id) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScheduleCard(
+    card: CardUi,
+    now: ZonedDateTime,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val palette = LocalSchedulePalette.current
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = androidx.compose.foundation.BorderStroke(1.dp, palette.line),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(Modifier.padding(16.dp)) {
+            Text(card.address.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "${card.address.city}, ${card.address.street}, ${card.address.house}",
+                color = palette.mute,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+            )
+            val schedule = card.schedule
+            when {
+                schedule != null -> ScheduleBody(schedule, now)
+                card.loading -> Text("Завантаження…", color = palette.mute)
+                !card.error.isNullOrBlank() -> Text(card.error, color = MaterialTheme.colorScheme.error)
+                else -> Text("Завантаження…", color = palette.mute)
+            }
+            Row(Modifier.padding(top = 8.dp)) {
+                TextButton(onClick = onEdit) { Text("Змінити") }
+                TextButton(onClick = onDelete) { Text("Видалити") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScheduleBody(schedule: Schedule, now: ZonedDateTime) {
+    val palette = LocalSchedulePalette.current
+    val today = now.toLocalDate()
+    infoNote(schedule)?.let { note ->
+        Text(note, color = palette.mute, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
+    }
+    schedule.lines.forEachIndexed { index, line ->
+        if (index > 0) {
+            HorizontalDivider(Modifier.padding(vertical = 12.dp), color = palette.line)
+        }
+        if (schedule.lines.size > 1) {
+            Text(line.name, fontWeight = FontWeight.Bold, modifier = Modifier.padding(bottom = 4.dp))
+        }
+        StatusLine(statusOf(line.days, now))
+        line.days.filter { it.date >= today.toString() }.take(2).forEach { day ->
+            Text(
+                dayLabel(day.date, today),
+                color = palette.mute,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 8.dp, bottom = 3.dp),
+            )
+            HourGrid(day, if (day.date == today.toString()) now.hour * 60 + now.minute else null)
+        }
+    }
+    val note = scheduleNote(schedule)
+    if (note.isNotBlank()) {
+        Text(note, color = palette.mute, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+    }
+}
+
+@Composable
+private fun StatusLine(status: Status) {
+    if (status.kind == StatusKind.UNKNOWN) {
+        Text(status.text, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        return
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        PowerDot(if (status.kind == StatusKind.OFF) Power.OFF else if (status.kind == StatusKind.MAYBE) Power.MAYBE else Power.ON)
+        Text(status.text, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
+@Composable
+private fun PowerDot(power: Power) {
+    Box(
+        Modifier
+            .size(12.dp)
+            .border(2.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
+            .padding(2.dp)
+            .clip(CircleShape)
+            .powerFill(power),
+    )
+}
+
+@Composable
+private fun HourGrid(day: DaySchedule, nowMinute: Int?) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        for (row in 0 until 2) {
+            Row(Modifier.fillMaxWidth()) {
+                for (col in 0 until 12) {
+                    val hour = row * 12 + col
+                    HourCell(
+                        hour = hour,
+                        slot = day.slots.getOrElse(hour) { "yes" },
+                        now = nowMinute != null && nowMinute / 60 == hour,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 1.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HourCell(hour: Int, slot: String, now: Boolean, modifier: Modifier) {
+    val palette = LocalSchedulePalette.current
+    val (first, second) = slotHalves(slot)
+    Column(
+        modifier.clearAndSetSemantics { contentDescription = hourDescription(hour, slot) },
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(18.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .border(if (now) 2.dp else 1.dp, if (now) palette.now else palette.line),
+        ) {
+            Box(Modifier.weight(1f).fillMaxHeight().powerFill(first))
+            Box(Modifier.weight(1f).fillMaxHeight().powerFill(second))
+        }
+        Text(
+            "%02d".format(hour),
+            fontSize = 10.sp,
+            color = if (now) MaterialTheme.colorScheme.onBackground else palette.mute,
+            fontWeight = if (now) FontWeight.Bold else FontWeight.Normal,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun Modifier.powerFill(power: Power): Modifier {
+    val palette = LocalSchedulePalette.current
+    return when (power) {
+        Power.ON -> background(palette.powerOn)
+        Power.OFF -> background(palette.powerOff)
+        Power.MAYBE -> background(
+            Brush.linearGradient(
+                colors = listOf(palette.powerOff, palette.powerOff, palette.powerOn, palette.powerOn),
+                start = androidx.compose.ui.geometry.Offset.Zero,
+                end = androidx.compose.ui.geometry.Offset(10f, 10f),
+                tileMode = TileMode.Repeated,
+            ),
+        )
+    }
+}
+
+private fun footerText(state: UiState): String? {
+    if (state.cards.isEmpty() && state.banner == null) return null
+    val time = if (state.refreshedAt > 0) {
+        "Оновлено " + DateTimeFormatter.ofPattern("HH:mm").withZone(KYIV).format(Instant.ofEpochMilli(state.refreshedAt))
+    } else {
+        null
+    }
+    return listOfNotNull(state.banner, time).joinToString(" ").ifBlank { null }
+}
