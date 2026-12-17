@@ -489,7 +489,7 @@ private fun Modifier.powerFill(power: Power): Modifier {
 }
 
 private const val UPDATE_URL =
-    "https://drive.google.com/file/d/12cAPBsucr23xFStY0_cMfN3EGUggdQoJ/view?usp=drive_link"
+    "https://drive.google.com/file/d/1jjmd4-cvmAk5Fp22Z5Mi1f0dHrCXwA0H/view?usp=drive_link"
 
 @Composable
 private fun UpdateLink(modifier: Modifier = Modifier) {
