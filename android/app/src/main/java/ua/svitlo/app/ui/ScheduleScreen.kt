@@ -311,7 +311,7 @@ private fun ScheduleList(
                     Text(footer, color = palette.mute, fontSize = 13.sp)
                 }
             }
-            if (state.cards.isEmpty()) {
+            if (state.loaded && state.cards.isEmpty()) {
                 item {
                     Text(
                         "Додайте адресу, і графік буде тут одним дотиком.",
@@ -500,8 +500,11 @@ private const val UPDATE_URL =
 private fun UpdateLink(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val palette = LocalSchedulePalette.current
+    val version = remember(context) {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+    }
     Text(
-        "Оновити застосунок",
+        if (version == null) "Оновити застосунок" else "Оновити застосунок (версія $version)",
         color = palette.mute,
         fontSize = 13.sp,
         textDecoration = TextDecoration.Underline,
@@ -523,7 +526,8 @@ private fun footerText(state: UiState): String? {
     val time = if (savedAt > 0) {
         val saved = Instant.ofEpochMilli(savedAt).atZone(KYIV)
         val pattern = if (saved.toLocalDate() == ZonedDateTime.now(KYIV).toLocalDate()) "HH:mm" else "dd.MM HH:mm"
-        "Оновлено " + saved.format(DateTimeFormatter.ofPattern(pattern))
+        val at = saved.format(DateTimeFormatter.ofPattern(pattern))
+        if (state.updating) "Збережений графік, $at. Оновлюю…" else "Оновлено $at"
     } else {
         null
     }

@@ -1,4 +1,4 @@
-const C = "svitlo-v6";
+const C = "svitlo-v7";
 const DATA = "svitlo-data-v1";
 const SHELL = ["/", "/login.html", "/account.html", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png", "/icon-maskable-192.png", "/icon-maskable-512.png", "/apple-touch-icon.png"];
 const DATA_PATH = new Set(["/api/lookup", "/api/cities", "/api/streets", "/api/houses"]);
@@ -40,10 +40,17 @@ async function networkFirstData(req) {
 async function networkFirstShell(req) {
   const path = new URL(req.url).pathname;
   const cache = await caches.open(C);
-  try {
-    const res = await fetch(req.url, {cache: "reload", credentials: "same-origin"});
+  const network = fetch(req.url, {cache: "reload", credentials: "same-origin"}).then(res => {
     if (res.ok) cache.put(path, res.clone()).catch(() => {});
     return res;
+  });
+  network.catch(() => {});
+  try {
+    // Після сну телефона запит може зависнути, тож за 4 с беремо збережену сторінку.
+    const slow = new Promise(done => setTimeout(done, 4000));
+    const res = await Promise.race([network, slow]);
+    if (res) return res;
+    return await cache.match(path) || await network;
   } catch (err) {
     const hit = await cache.match(req) || await cache.match(path);
     if (hit) return hit;
