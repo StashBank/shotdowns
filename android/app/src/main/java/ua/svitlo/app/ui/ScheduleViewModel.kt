@@ -11,6 +11,7 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +31,7 @@ import ua.svitlo.app.data.Store
 import ua.svitlo.app.data.SvitloApi
 import ua.svitlo.app.dtek.DtekClient
 import ua.svitlo.app.dtek.DtekException
+import ua.svitlo.app.dtek.DtekPageException
 import ua.svitlo.app.dtek.HouseNotFound
 import ua.svitlo.app.dtek.parseHouses
 import ua.svitlo.app.dtek.parseSchedule
@@ -53,7 +55,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private var appToken = ""
 
     val state: StateFlow<UiState> = stateFlow.asStateFlow()
-    val webView: WebView get() = client.webView
+    val webView: StateFlow<WebView> = client.webView
 
     init {
         viewModelScope.launch {
@@ -64,9 +66,16 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { loadFromDisk() }
     }
 
-    fun markAttached() = client.markAttached()
+    fun markAttached(web: WebView) = client.markAttached(web)
 
-    fun refresh() = startRefresh(null)
+    /** Кнопка «Оновити»: тягне всі графіки, хоч би які свіжі були збережені. */
+    fun refresh() = startRefresh(showIndicator = true) { true }
+
+    /** Відкриття застосунку і таймер: тягне лише те, чого немає або що старше за пів години. */
+    fun refreshIfStale() {
+        if (refreshJob?.isActive == true) return
+        startRefresh { false }
+    }
 
     fun retry() {
         client.invalidate()
@@ -261,12 +270,10 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         address
                     }
-                    val samePlace = existing?.address?.city == saved.city &&
-                        existing.address.street == saved.street &&
-                        existing.address.house == saved.house
-                    val card = if (existing != null && samePlace) {
+                    val card = if (existing != null && samePlace(existing.address, saved)) {
                         existing.copy(address = saved, loading = true, error = null)
                     } else {
+                        scheduleCache.remove(saved.id)
                         CardUi(address = saved, loading = true)
                     }
                     val cards = stateFlow.value.cards.toMutableList()
@@ -284,7 +291,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     persist()
                 }
-                startRefresh(city to street)
+                startRefresh { it.city == city && it.street == street }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -327,40 +334,58 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         client.destroy()
     }
 
-    private fun startRefresh(only: Pair<String, String>?) {
+    private fun startRefresh(showIndicator: Boolean = false, force: (Address) -> Boolean) {
         val gen = ++generation
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             try {
                 ready.await()
-                stateFlow.update { it.copy(refreshing = true) }
-                doRefresh(only)
+                doRefresh(showIndicator, force)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "refresh", e)
             } finally {
-                if (gen == generation) stateFlow.update { it.copy(refreshing = false) }
+                if (gen == generation) {
+                    stateFlow.update { state ->
+                        state.copy(
+                            refreshing = false,
+                            cards = state.cards.map { if (it.loading) it.copy(loading = false) else it },
+                        )
+                    }
+                }
             }
         }
     }
 
-    private suspend fun doRefresh(only: Pair<String, String>?) {
+    private fun refreshTargets(force: (Address) -> Boolean): List<Address> {
+        val now = System.currentTimeMillis()
+        return stateFlow.value.cards.filter { force(it.address) || needsRefresh(it, now) }.map { it.address }
+    }
+
+    private suspend fun showRefreshing() {
+        if (stateFlow.value.refreshing) return
+        stateFlow.update { it.copy(refreshing = true) }
+        // PullToRefreshBox лишає індикатор на екрані, якщо refreshing вимкнути раніше, ніж екран перемалюється.
+        delay(MIN_INDICATOR_MS)
+    }
+
+    private suspend fun doRefresh(showIndicator: Boolean, force: (Address) -> Boolean) {
+        // Список адрес звіряємо щоразу, але без лоудера, якщо графіки ще свіжі.
+        if (showIndicator || refreshTargets(force).isNotEmpty()) showRefreshing()
         val accountNote = syncAccountList()
-        val targets = stateFlow.value.cards.map { it.address }.filter { address ->
-            only == null || (address.city to address.street) == only
-        }
+        val targets = refreshTargets(force)
         if (targets.isEmpty()) {
-            stateFlow.update { it.copy(banner = accountNote, refreshedAt = System.currentTimeMillis()) }
+            if (accountNote != null || stateFlow.value.cards.isEmpty()) {
+                stateFlow.update { it.copy(banner = accountNote) }
+            }
             return
         }
+        showRefreshing()
         if (!online()) {
             failCards(targets.map { it.id }.toSet(), "Немає з’єднання з інтернетом")
             val kept = stateFlow.value.cards.any { it.address.id in targets.map { addr -> addr.id } && it.schedule != null }
-            stateFlow.update {
-                it.copy(
-                    banner = joinNotes(accountNote, if (kept) OFFLINE_BANNER else null),
-                    refreshedAt = System.currentTimeMillis(),
-                )
-            }
+            stateFlow.update { it.copy(banner = joinNotes(accountNote, if (kept) OFFLINE_BANNER else null)) }
             return
         }
         val targetIds = targets.map { it.id }.toSet()
@@ -371,14 +396,21 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                 },
             )
         }
+        var pageError: DtekPageException? = null
         for ((streetKey, group) in targets.groupBy { it.city to it.street }) {
             coroutineContext.ensureActive()
+            val failed = pageError
+            if (failed != null) {
+                failCards(group.map { it.id }.toSet(), userMessage(failed))
+                continue
+            }
             val payload = try {
                 client.street(streetKey.first, streetKey.second, fresh = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "fetch ${streetKey.first}, ${streetKey.second}: ${e.message}")
+                if (e is DtekPageException) pageError = e
                 failCards(group.map { it.id }.toSet(), userMessage(e))
                 continue
             }
@@ -403,14 +435,11 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
+            persist()
         }
-        persist()
         val stale = stateFlow.value.cards.any { it.fromCache }
         stateFlow.update {
-            it.copy(
-                banner = joinNotes(accountNote, if (stale) STALE_BANNER else null),
-                refreshedAt = System.currentTimeMillis(),
-            )
+            it.copy(banner = joinNotes(accountNote, if (stale) STALE_BANNER else null))
         }
     }
 
@@ -554,7 +583,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                     if (register) api.register(nickname, password, access) else api.login(nickname, password, access)
                 }
                 accountLock.withLock { acceptSession(result, access) }
-                startRefresh(null)
+                refresh()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -704,6 +733,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
 
     private companion object {
         const val TAG = "Svitlo"
+        const val MIN_INDICATOR_MS = 300L
         const val STREETS_TTL_MS = 24 * 60 * 60 * 1000L
         const val OFFLINE_BANNER = "Немає мережі, показано збережений графік."
         const val STALE_BANNER = "ДТЕК не відповів, показано збережений графік."

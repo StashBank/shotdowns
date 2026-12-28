@@ -50,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -97,6 +98,7 @@ import ua.svitlo.app.dtek.statusOf
 @Composable
 fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val webView by vm.webView.collectAsStateWithLifecycle()
     val now by produceState(initialValue = ZonedDateTime.now(KYIV)) {
         while (true) {
             value = ZonedDateTime.now(KYIV)
@@ -106,7 +108,7 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.refresh()
+            if (event == Lifecycle.Event.ON_RESUME) vm.refreshIfStale()
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -114,7 +116,7 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     LaunchedEffect(Unit) {
         while (true) {
             delay(5 * 60 * 1000)
-            vm.refresh()
+            vm.refreshIfStale()
         }
     }
     val overlay = state.editor != null || state.auth != null || state.cabinet != null
@@ -219,37 +221,40 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                     }
                 }
             }
-            AndroidView(
-                factory = {
-                    val web = vm.webView
-                    (web.parent as? ViewGroup)?.removeView(web)
-                    web.post { vm.markAttached() }
-                    web
-                },
-                update = { web ->
-                    vm.markAttached()
-                    val show = state.showBrowser
-                    web.isFocusable = show
-                    web.isFocusableInTouchMode = show
-                    web.importantForAccessibility = if (show) {
-                        View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            // Після збою WebView створюється заново, тож і в екран його треба вставити заново.
+            key(webView) {
+                AndroidView(
+                    factory = {
+                        val web = webView
+                        (web.parent as? ViewGroup)?.removeView(web)
+                        web.post { vm.markAttached(web) }
+                        web
+                    },
+                    update = { web ->
+                        vm.markAttached(web)
+                        val show = state.showBrowser
+                        web.isFocusable = show
+                        web.isFocusableInTouchMode = show
+                        web.importantForAccessibility = if (show) {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                        } else {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        }
+                    },
+                    modifier = if (state.showBrowser) {
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(300.dp)
                     } else {
-                        View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                    }
-                },
-                modifier = if (state.showBrowser) {
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(300.dp)
-                } else {
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(640.dp)
-                        .offset(y = 4000.dp)
-                },
-            )
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(640.dp)
+                            .offset(y = 4000.dp)
+                    },
+                )
+            }
             if (state.showBrowser) {
                 Surface(
                     modifier = Modifier
@@ -514,8 +519,11 @@ private fun UpdateLink(modifier: Modifier = Modifier) {
 
 private fun footerText(state: UiState): String? {
     if (state.cards.isEmpty() && state.banner == null) return null
-    val time = if (state.refreshedAt > 0) {
-        "Оновлено " + DateTimeFormatter.ofPattern("HH:mm").withZone(KYIV).format(Instant.ofEpochMilli(state.refreshedAt))
+    val savedAt = oldestSavedAt(state.cards)
+    val time = if (savedAt > 0) {
+        val saved = Instant.ofEpochMilli(savedAt).atZone(KYIV)
+        val pattern = if (saved.toLocalDate() == ZonedDateTime.now(KYIV).toLocalDate()) "HH:mm" else "dd.MM HH:mm"
+        "Оновлено " + saved.format(DateTimeFormatter.ofPattern(pattern))
     } else {
         null
     }

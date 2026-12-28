@@ -11,7 +11,10 @@ import ua.svitlo.app.data.DaySchedule
 import ua.svitlo.app.data.LineSchedule
 import ua.svitlo.app.data.Schedule
 
-class DtekException(message: String) : Exception(message)
+open class DtekException(message: String) : Exception(message)
+
+/** Сторінка ДТЕК не відкрилася, тож інші вулиці теж не завантажаться. */
+class DtekPageException(message: String) : DtekException(message)
 
 class HouseNotFound(house: String) : Exception("Будинок «$house» не знайдено на цій вулиці")
 

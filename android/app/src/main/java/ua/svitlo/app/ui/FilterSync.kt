@@ -13,6 +13,9 @@ internal fun guestFiltersToUpload(local: List<Address>, remoteIds: Set<String>):
             address.house.isNotBlank()
     }
 
+internal fun samePlace(a: Address, b: Address): Boolean =
+    a.city == b.city && a.street == b.street && a.house == b.house
+
 internal fun applyRemoteAddresses(
     cards: List<CardUi>,
     remote: List<Address>,
@@ -22,7 +25,7 @@ internal fun applyRemoteAddresses(
     return remote.map { address ->
         val existing = byId[address.id]
         if (existing != null) {
-            existing.copy(address = address)
+            if (samePlace(existing.address, address)) existing.copy(address = address) else CardUi(address)
         } else {
             val cached = cache[address.id]
             CardUi(
