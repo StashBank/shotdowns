@@ -22,8 +22,10 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
-    timeout-minutes: 45
+    # GitHub is short of Apple silicon runners: such jobs wait in the queue and get
+    # cancelled after about 15 minutes. Intel ones start, only build more slowly.
+    runs-on: macos-26-intel
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.ipa.outputs.version }}
       build: ${{ steps.ipa.outputs.build }}
