@@ -8,6 +8,14 @@ struct ScheduleView: View {
         TimelineView(.periodic(from: .now, by: 30)) { time in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
+                    if let warning = model.warning {
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
+                            .font(.subheadline)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Palette.now.opacity(0.2), in: RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Palette.now))
+                    }
                     if let footer = footer(time.date) {
                         Text(footer).font(.footnote).foregroundStyle(Palette.mute)
                     }

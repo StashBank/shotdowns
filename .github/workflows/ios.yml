@@ -61,6 +61,7 @@ jobs:
           shot schedule none
           shot editor editor
           shot login login
+          shot offline offline
           xcrun simctl ui "$UDID" appearance dark
           shot schedule-dark none
 

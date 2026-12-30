@@ -42,6 +42,7 @@ final class ScheduleModel {
     /// Іде будь-яке оновлення, зокрема тихе.
     private(set) var updating = false
     private(set) var banner: String?
+    private(set) var offline = false
     private(set) var user: AccountUser?
     private(set) var cities: [String] = []
     private(set) var houses: [String] = []
@@ -82,7 +83,26 @@ final class ScheduleModel {
     init(store: Store = Store(), api: SvitloApi = SvitloApi()) {
         self.store = store
         self.api = api
+        network.pathUpdateHandler = { [weak self] path in
+            let offline = path.status == .unsatisfied
+            Task { @MainActor in self?.networkChanged(offline) }
+        }
         network.start(queue: .global(qos: .utility))
+    }
+
+    private func networkChanged(_ offline: Bool) {
+        let isBack = self.offline && !offline
+        self.offline = offline
+        if isBack { refreshIfStale() }
+    }
+
+    /// Попередження над графіками, якщо вони можуть бути неактуальні.
+    var warning: String? {
+        guard cards.contains(where: { $0.schedule != nil }) else { return nil }
+        let kept = "Показано останній збережений графік, дані можуть бути неактуальні."
+        if offline { return "Немає з’єднання з інтернетом. \(kept)" }
+        if !updating, cards.contains(where: { $0.stale }) { return "ДТЕК не відповів. \(kept)" }
+        return nil
     }
 
     // MARK: Оновлення графіків
@@ -157,7 +177,7 @@ final class ScheduleModel {
     private func runRefresh(_ force: (Address) -> Bool) async {
         // Спершу графіки, а вже потім список адрес: повільний сервер акаунтів не має затримувати ДТЕК.
         let first = targets(force)
-        var note = await fetchSchedules(first)
+        await fetchSchedules(first)
         if Task.isCancelled { return }
         updating = false
         let accountNote = await syncAccount()
@@ -165,25 +185,23 @@ final class ScheduleModel {
         let added = targets { _ in false }.filter { address in
             !first.contains { $0.id == address.id && $0.samePlace(as: address) }
         }
-        note = await fetchSchedules(added) ?? note
+        await fetchSchedules(added)
         if Task.isCancelled { return }
         // Окремо від оновлення, щоб повільний сервер не тримав екран.
         Task { await pushSchedules() }
         if accountNote != nil || !first.isEmpty || !added.isEmpty || cards.isEmpty {
-            let notes = [accountNote, note].compactMap { $0 }
-            banner = notes.isEmpty ? nil : notes.joined(separator: " ")
+            banner = accountNote
         }
     }
 
-    /// Повертає пояснення, якщо замість нового графіка лишився збережений.
-    private func fetchSchedules(_ addresses: [Address]) async -> String? {
-        guard !addresses.isEmpty else { return nil }
+    private func fetchSchedules(_ addresses: [Address]) async {
+        guard !addresses.isEmpty else { return }
         let ids = addresses.map(\.id)
         updating = true
         for id in ids { update(id) { $0.loading = true; $0.error = nil } }
         if network.currentPath.status == .unsatisfied {
             fail(ids, "Немає з’єднання з інтернетом")
-            return keptSaved(ids) ? "Немає мережі, показано збережений графік." : nil
+            return
         }
         var pageError: DtekError?
         for (place, group) in Dictionary(grouping: addresses, by: { Place(city: $0.city, street: $0.street) }) {
@@ -193,7 +211,7 @@ final class ScheduleModel {
             }
             do {
                 let payload = try await client.street(city: place.city, street: place.street, fresh: true)
-                if Task.isCancelled { return nil }
+                if Task.isCancelled { return }
                 for address in group {
                     do {
                         let schedule = try parseSchedule(payload, house: address.house)
@@ -205,12 +223,11 @@ final class ScheduleModel {
                 }
                 save()
             } catch {
-                if Task.isCancelled { return nil }
+                if Task.isCancelled { return }
                 if let error = error as? DtekError, case .page = error { pageError = error }
                 fail(group.map(\.id), error.localizedDescription)
             }
         }
-        return keptSaved(ids) ? "ДТЕК не відповів, показано збережений графік." : nil
     }
 
     private func accept(_ address: Address, _ fresh: CachedSchedule) {
@@ -233,10 +250,6 @@ final class ScheduleModel {
                 card.error = card.schedule == nil ? message : nil
             }
         }
-    }
-
-    private func keptSaved(_ ids: [String]) -> Bool {
-        cards.contains { $0.stale && ids.contains($0.id) }
     }
 
     private func update(_ id: String, _ change: (inout ScheduleCard) -> Void) {
@@ -563,7 +576,9 @@ final class ScheduleModel {
 
     #if DEBUG
     /// Приклад для знімків екрана: без мережі і без збереження.
-    func showDemo(_ route: Route?) {
+    func showDemo(_ route: Route?, offline: Bool) {
+        network.cancel()
+        self.offline = offline
         let now = Date.now
         func day(_ date: String, _ off: [Int: String]) -> DaySchedule {
             DaySchedule(date: date, slots: (0..<24).map { off[$0] ?? "yes" })

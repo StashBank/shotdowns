@@ -47,7 +47,8 @@ enum LaunchMode {
         let arguments = ProcessInfo.processInfo.arguments
         guard let index = arguments.firstIndex(of: "-demo") else { return }
         let routes: [String: Route] = ["editor": .editor, "login": .login]
-        ScheduleModel.shared.showDemo(arguments.dropFirst(index + 1).first.flatMap { routes[$0] })
+        let screen = arguments.dropFirst(index + 1).first ?? ""
+        ScheduleModel.shared.showDemo(routes[screen], offline: screen == "offline")
         #endif
     }
 }
