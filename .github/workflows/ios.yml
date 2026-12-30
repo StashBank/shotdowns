@@ -1,0 +1,149 @@
+name: iOS
+
+on:
+  pull_request:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  # A release must not be cut off halfway by the next push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    # GitHub is short of Apple silicon runners: such jobs wait in the queue and get
+    # cancelled after about 15 minutes. Intel ones start, only build more slowly.
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.ipa.outputs.version }}
+      build: ${{ steps.ipa.outputs.build }}
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Pick a simulator
+        run: |
+          xcodebuild -version
+          udid="$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')"
+          echo "UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl list devices | grep "$udid"
+
+      - name: Test
+        run: |
+          set -o pipefail
+          xcodebuild test -project Svitlo.xcodeproj -scheme Svitlo -destination "id=$UDID" \
+            -derivedDataPath build | grep -E "error:|warning: |Test Case|Executed|\*\* TEST|failed"
+
+      - name: Take screenshots
+        run: |
+          mkdir -p screenshots
+          xcrun simctl bootstatus "$UDID" -b >/dev/null
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/Svitlo.app
+          shot() {
+            xcrun simctl launch --terminate-running-process "$UDID" ua.svitlo.app -demo "$2"
+            sleep 8
+            xcrun simctl io "$UDID" screenshot --type=jpeg "screenshots/$1.jpg"
+          }
+          shot schedule none
+          shot editor editor
+          shot login login
+          shot offline offline
+          xcrun simctl ui "$UDID" appearance dark
+          shot schedule-dark none
+
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v7
+        with:
+          name: svitlo-ios-screenshots
+          path: ios/screenshots
+          retention-days: 14
+
+      # Unsigned: the person who installs it signs it with their own Apple ID
+      # in AltStore or Sideloadly, so no Apple secrets are needed here.
+      - name: Build IPA
+        id: ipa
+        run: |
+          set -o pipefail
+          xcodebuild build -project Svitlo.xcodeproj -scheme Svitlo -configuration Release \
+            -destination "generic/platform=iOS" -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            | grep -E "error:|warning: |\*\* BUILD"
+          mkdir -p ipa/Payload
+          cp -R build/Build/Products/Release-iphoneos/Svitlo.app ipa/Payload/
+          (cd ipa && zip -qry svitlo.ipa Payload)
+          plist=ipa/Payload/Svitlo.app/Info.plist
+          echo "version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")" >> "$GITHUB_OUTPUT"
+          echo "build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: svitlo-ipa
+          path: ios/ipa/svitlo.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+  # One release per MARKETING_VERSION: raise it in ios/Svitlo.xcodeproj to publish
+  # the next one. The Android app and the website read releases/latest, so iOS
+  # releases must never become the latest one. ios-latest keeps stable addresses
+  # for the website, for AltStore and for the update check inside the app.
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+      BUILD: ${{ needs.build.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: svitlo-ipa
+
+      - name: Publish GitHub release
+        run: |
+          tag="ios-v$VERSION"
+          files="https://github.com/$GH_REPO/releases/download"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::notice::$tag is already released, raise MARKETING_VERSION to publish a new version"
+            exit 0
+          fi
+          jq -n --arg version "$VERSION" --arg build "$BUILD" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg url "$files/$tag/svitlo.ipa" --argjson size "$(stat -c %s svitlo.ipa)" \
+            --arg icon "https://raw.githubusercontent.com/$GH_REPO/main/ios/Svitlo/Assets.xcassets/AppIcon.appiconset/icon.png" '
+            {
+              name: "Світло", iconURL: $icon,
+              apps: [{
+                name: "Світло", bundleIdentifier: "ua.svitlo.app", developerName: "StashBank",
+                localizedDescription: "Графіки відключень світла ДТЕК для ваших адрес.",
+                iconURL: $icon, tintColor: "#F2A900", category: "utilities",
+                appPermissions: {entitlements: [], privacy: {}},
+                versions: [{version: $version, buildVersion: $build, date: $date, downloadURL: $url, size: $size, minOSVersion: "17.0"}]
+              }]
+            }' > altstore.json
+          gh release create "$tag" svitlo.ipa --target "$GITHUB_SHA" --title "Світло для iPhone $VERSION" \
+            --notes-file ios/INSTALL.md --latest=false
+          if ! gh release view ios-latest >/dev/null 2>&1; then
+            gh release create ios-latest --target "$GITHUB_SHA" --title "Світло для iPhone" --latest=false --notes ""
+          fi
+          gh release upload ios-latest svitlo.ipa altstore.json --clobber
+          gh release edit ios-latest --title "Світло для iPhone, остання версія ($VERSION)" --notes-file ios/INSTALL.md

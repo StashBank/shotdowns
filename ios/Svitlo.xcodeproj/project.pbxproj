@@ -1,0 +1,212 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		5F17E0000000000000000001 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Svitlo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5F17E0000000000000000002 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SvitloTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		5F17E0000000000000000003 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		5F17E0000000000000000004 /* Svitlo */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Svitlo; sourceTree = "<group>"; };
+		5F17E0000000000000000005 /* SvitloTests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = SvitloTests; sourceTree = "<group>"; };
+		5F17E0000000000000000006 = {isa = PBXGroup; children = (5F17E0000000000000000004, 5F17E0000000000000000005, 5F17E0000000000000000003, 5F17E0000000000000000007); sourceTree = "<group>"; };
+		5F17E0000000000000000007 /* Products */ = {isa = PBXGroup; children = (5F17E0000000000000000001, 5F17E0000000000000000002); name = Products; sourceTree = "<group>"; };
+		5F17E000000000000000000A = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F17E000000000000000000B = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F17E000000000000000000C = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F17E000000000000000000D = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F17E000000000000000000E = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F17E000000000000000000F = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5F17E0000000000000000014 /* Svitlo */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5F17E0000000000000000028;
+			buildPhases = (5F17E000000000000000000A, 5F17E000000000000000000B, 5F17E000000000000000000C);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (5F17E0000000000000000004);
+			name = Svitlo;
+			productName = Svitlo;
+			productReference = 5F17E0000000000000000001;
+			productType = "com.apple.product-type.application";
+		};
+		5F17E0000000000000000015 /* SvitloTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5F17E0000000000000000029;
+			buildPhases = (5F17E000000000000000000D, 5F17E000000000000000000E, 5F17E000000000000000000F);
+			buildRules = ();
+			dependencies = (5F17E0000000000000000017);
+			fileSystemSynchronizedGroups = (5F17E0000000000000000005);
+			name = SvitloTests;
+			productName = SvitloTests;
+			productReference = 5F17E0000000000000000002;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		5F17E0000000000000000016 = {isa = PBXContainerItemProxy; containerPortal = 5F17E000000000000000001E; proxyType = 1; remoteGlobalIDString = 5F17E0000000000000000014; remoteInfo = Svitlo; };
+		5F17E0000000000000000017 = {isa = PBXTargetDependency; target = 5F17E0000000000000000014; targetProxy = 5F17E0000000000000000016; };
+		5F17E000000000000000001E /* Project object */ = {
+			isa = PBXProject;
+			attributes = {BuildIndependentTargetsInParallel = 1; LastUpgradeCheck = 2600; TargetAttributes = {5F17E0000000000000000015 = {TestTargetID = 5F17E0000000000000000014; }; }; };
+			buildConfigurationList = 5F17E000000000000000002A;
+			developmentRegion = uk;
+			hasScannedForEncodings = 0;
+			knownRegions = (uk, Base);
+			mainGroup = 5F17E0000000000000000006;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 5F17E0000000000000000007;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (5F17E0000000000000000014, 5F17E0000000000000000015);
+		};
+		5F17E0000000000000000032 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		5F17E0000000000000000033 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		5F17E0000000000000000034 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Світло";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = ua.svitlo.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		5F17E0000000000000000035 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Світло";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = ua.svitlo.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		5F17E0000000000000000036 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = ua.svitlo.app.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Svitlo.app/Svitlo";
+			};
+			name = Debug;
+		};
+		5F17E0000000000000000037 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = ua.svitlo.app.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Svitlo.app/Svitlo";
+			};
+			name = Release;
+		};
+		5F17E000000000000000002A = {
+			isa = XCConfigurationList;
+			buildConfigurations = (5F17E0000000000000000032, 5F17E0000000000000000033);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5F17E0000000000000000028 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (5F17E0000000000000000034, 5F17E0000000000000000035);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5F17E0000000000000000029 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (5F17E0000000000000000036, 5F17E0000000000000000037);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+	};
+	rootObject = 5F17E000000000000000001E;
+}
