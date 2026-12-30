@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -517,7 +518,14 @@ private fun Modifier.powerFill(power: Power): Modifier {
 }
 
 private fun openApk(context: Context) {
-    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(APK_URL))) }
+    val view = Intent(Intent.ACTION_VIEW, Uri.parse(APK_URL)).addCategory(Intent.CATEGORY_BROWSABLE)
+    // Застосунок GitHub перехоплює посилання на github.com і не завантажує файл, тож просимо саме браузер.
+    val browser = Intent(view).apply {
+        selector = Intent(Intent.ACTION_VIEW, Uri.fromParts("https", "", null)).addCategory(Intent.CATEGORY_BROWSABLE)
+    }
+    runCatching { context.startActivity(browser) }
+        .recoverCatching { context.startActivity(view) }
+        .onFailure { Toast.makeText(context, "Не вдалося відкрити браузер", Toast.LENGTH_LONG).show() }
 }
 
 @Composable
