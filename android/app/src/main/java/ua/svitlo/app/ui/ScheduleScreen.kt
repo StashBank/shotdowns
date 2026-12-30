@@ -1,5 +1,6 @@
 package ua.svitlo.app.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.view.View
@@ -81,6 +82,7 @@ import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
+import ua.svitlo.app.data.APK_URL
 import ua.svitlo.app.data.DaySchedule
 import ua.svitlo.app.data.Schedule
 import ua.svitlo.app.dtek.KYIV
@@ -108,7 +110,10 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.refreshIfStale()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.refreshIfStale()
+                vm.checkForUpdate()
+            }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -141,6 +146,24 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) { Text("Скасувати") }
+            },
+        )
+    }
+
+    val context = LocalContext.current
+    if (state.askUpdate && !overlay && !state.showBrowser && pendingDelete == null) {
+        AlertDialog(
+            onDismissRequest = vm::closeUpdate,
+            title = { Text("Є нова версія ${state.newVersion}") },
+            text = { Text("У вас встановлено версію ${state.appVersion}. Завантажте APK і відкрийте його, щоб оновити застосунок.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.closeUpdate()
+                    openApk(context)
+                }) { Text("Завантажити") }
+            },
+            dismissButton = {
+                TextButton(onClick = vm::closeUpdate) { Text("Пізніше") }
             },
         )
     }
@@ -216,7 +239,7 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                             onDelete = { pendingDelete = it },
                         )
                         if (!state.showBrowser) {
-                            UpdateLink(Modifier.align(Alignment.BottomCenter))
+                            UpdateLink(state.appVersion, state.newVersion, Modifier.align(Alignment.BottomCenter))
                         }
                     }
                 }
@@ -493,18 +516,20 @@ private fun Modifier.powerFill(power: Power): Modifier {
     }
 }
 
-private const val UPDATE_URL =
-    "https://drive.google.com/file/d/1jjmd4-cvmAk5Fp22Z5Mi1f0dHrCXwA0H/view?usp=drive_link"
+private fun openApk(context: Context) {
+    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(APK_URL))) }
+}
 
 @Composable
-private fun UpdateLink(modifier: Modifier = Modifier) {
+private fun UpdateLink(version: String?, newVersion: String?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val palette = LocalSchedulePalette.current
-    val version = remember(context) {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
-    }
     Text(
-        if (version == null) "Оновити застосунок" else "Оновити застосунок (версія $version)",
+        when {
+            newVersion != null -> "Завантажити нову версію $newVersion"
+            version != null -> "Оновити застосунок (версія $version)"
+            else -> "Оновити застосунок"
+        },
         color = palette.mute,
         fontSize = 13.sp,
         textDecoration = TextDecoration.Underline,
@@ -512,10 +537,7 @@ private fun UpdateLink(modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
-            .clickable(role = Role.Button) {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(UPDATE_URL))
-                runCatching { context.startActivity(intent) }
-            }
+            .clickable(role = Role.Button) { openApk(context) }
             .padding(vertical = 12.dp),
     )
 }

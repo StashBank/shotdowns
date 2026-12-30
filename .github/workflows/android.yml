@@ -17,12 +17,16 @@ permissions:
 
 concurrency:
   group: android-${{ github.ref }}
-  cancel-in-progress: true
+  # A release must not be cut off halfway by the next push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      release_built: ${{ steps.release.outputs.built }}
+      version: ${{ steps.release.outputs.version }}
     defaults:
       run:
         working-directory: android
@@ -105,6 +109,8 @@ jobs:
           # The last storeFile wins, replacing the path from the developer's machine.
           printf '%s\nstoreFile=ci-release.keystore\n' "$KEYSTORE_PROPERTIES" > keystore.properties
           ./gradlew --no-daemon assembleRelease
+          version="$(jq -r '.elements[0].versionName' app/build/outputs/apk/release/output-metadata.json)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "built=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload release APK
@@ -115,3 +121,32 @@ jobs:
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 30
+
+  # One release per versionName: raise versionCode and versionName in
+  # android/app/build.gradle.kts to publish the next one. The app and the website
+  # link to releases/latest/download/svitlo.apk, so keep the file name and vX.Y tags.
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.release_built == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: svitlo-release
+          path: apk
+
+      - name: Publish GitHub release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::notice::$TAG is already released, raise versionName to publish a new version"
+            exit 0
+          fi
+          mv apk/*.apk svitlo.apk
+          gh release create "$TAG" svitlo.apk --target "$GITHUB_SHA" --title "Світло ${TAG#v}" --generate-notes --latest
