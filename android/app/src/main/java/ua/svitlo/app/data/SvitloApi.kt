@@ -36,40 +36,40 @@ internal fun scheduleBody(city: String, street: String, payload: JsonObject): St
 class SvitloApi(private val base: String = SVITLO_API) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun login(nickname: String, password: String, appToken: String): AuthResponse =
-        post("login", credentials(nickname, password), "", appToken, AuthResponse.serializer())
+    fun login(nickname: String, password: String): AuthResponse =
+        post("login", credentials(nickname, password), "", AuthResponse.serializer())
 
-    fun register(nickname: String, password: String, appToken: String): AuthResponse =
-        post("register", credentials(nickname, password), "", appToken, AuthResponse.serializer())
+    fun register(nickname: String, password: String): AuthResponse =
+        post("register", credentials(nickname, password), "", AuthResponse.serializer())
 
-    fun logout(token: String, appToken: String) {
-        call("POST", "logout", null, token, appToken)
+    fun logout(token: String) {
+        call("POST", "logout", null, token)
     }
 
-    fun changePassword(token: String, appToken: String, current: String, newPassword: String) {
+    fun changePassword(token: String, current: String, newPassword: String) {
         val body = json.encodeToString(PasswordChange.serializer(), PasswordChange(current, newPassword))
-        call("POST", "password", body, token, appToken)
+        call("POST", "password", body, token)
     }
 
-    fun listFilters(token: String, appToken: String): List<Address> {
-        val text = call("GET", "filters", null, token, appToken)
+    fun listFilters(token: String): List<Address> {
+        val text = call("GET", "filters", null, token)
         if (text.isBlank()) return emptyList()
         return json.decodeFromString(ListSerializer(Address.serializer()), text)
     }
 
-    fun saveFilter(token: String, appToken: String, address: Address): Address {
+    fun saveFilter(token: String, address: Address): Address {
         val body = json.encodeToString(Address.serializer(), address)
-        val text = call("POST", "filters", body, token, appToken)
+        val text = call("POST", "filters", body, token)
         return json.decodeFromString(Address.serializer(), text)
     }
 
-    fun deleteFilter(token: String, appToken: String, id: String) {
-        call("DELETE", "filters/${encode(id)}", null, token, appToken)
+    fun deleteFilter(token: String, id: String) {
+        call("DELETE", "filters/${encode(id)}", null, token)
     }
 
     /** Відповідь ДТЕК як є, щоб вебверсія показувала той самий графік. */
-    fun pushSchedule(token: String, appToken: String, city: String, street: String, payload: JsonObject) {
-        call("POST", "schedule", scheduleBody(city, street, payload), token, appToken)
+    fun pushSchedule(token: String, city: String, street: String, payload: JsonObject) {
+        call("POST", "schedule", scheduleBody(city, street, payload), token)
     }
 
     private fun credentials(nickname: String, password: String): String =
@@ -79,20 +79,18 @@ class SvitloApi(private val base: String = SVITLO_API) {
         path: String,
         body: String,
         token: String,
-        appToken: String,
         serializer: kotlinx.serialization.DeserializationStrategy<T>,
     ): T {
-        val text = call("POST", path, body, token, appToken)
+        val text = call("POST", path, body, token)
         return json.decodeFromString(serializer, text)
     }
 
-    private fun call(method: String, path: String, body: String?, token: String, appToken: String): String {
+    private fun call(method: String, path: String, body: String?, token: String): String {
         val connection = (URL("$base/api/$path").openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 20_000
             readTimeout = 20_000
             setRequestProperty("Accept", "application/json")
-            if (appToken.isNotBlank()) setRequestProperty("X-App-Token", appToken)
             if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
             if (body != null) {
                 doOutput = true

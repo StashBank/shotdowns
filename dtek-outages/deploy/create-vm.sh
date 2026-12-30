@@ -69,5 +69,3 @@ IP="$(gcloud compute instances describe "$NAME" --zone "$ZONE" --project "$PROJE
   --format='get(networkInterfaces[0].accessConfigs[0].natIP)')"
 echo
 echo "Open http://${IP}"
-echo "The page will ask for the access code printed above (APP_TOKEN)."
-echo "To see it again: gcloud compute ssh ${NAME} --zone ${ZONE} --command 'sudo grep APP_TOKEN /etc/svitlo.env'"

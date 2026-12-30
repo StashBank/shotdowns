@@ -2,7 +2,7 @@
 # Один раз підключає автоматичний деплой із GitHub Actions. Запуск з комп'ютера,
 # де виконано gcloud auth login:
 #   ./deploy/enable-autodeploy.sh
-# Створює ключ, який уміє лише запускати svitlo-update, вмикає код доступу,
+# Створює ключ, який уміє лише запускати svitlo-update,
 # деплоїть main цим ключем і кладе ключ у секрет DEPLOY_SSH_KEY.
 set -euo pipefail
 
@@ -41,12 +41,8 @@ echo 'svitlo-deploy ALL=(root) NOPASSWD: /usr/local/sbin/svitlo-update ""' > "$w
 visudo -cqf "$work/sudoers"
 install -o root -g root -m 0440 "$work/sudoers" /etc/sudoers.d/svitlo-deploy
 
-if ! grep -qE '^APP_TOKEN=.+' "$ENV"; then
-  sed -i '/^APP_TOKEN=/d' "$ENV"
-  [[ -z "$(tail -c1 "$ENV")" ]] || echo >> "$ENV"
-  echo "APP_TOKEN=$(/opt/svitlo/.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(9))')" >> "$ENV"
-fi
-echo "Код доступу: $(sed -n 's/^APP_TOKEN=//p' "$ENV")"
+# Код доступу більше не використовується.
+sed -i '/^APP_TOKEN=/d' "$ENV"
 REMOTE
 
 echo "2/3 Деплою…"
