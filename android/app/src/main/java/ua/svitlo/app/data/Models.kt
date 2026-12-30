@@ -75,3 +75,12 @@ data class Persisted(
     val nickname: String = "",
     val guestAddresses: List<Address> = emptyList(),
 )
+
+internal fun samePlace(a: Address, b: Address): Boolean =
+    a.city == b.city && a.street == b.street && a.house == b.house
+
+/** Без змін, якщо адресу тим часом видалили або змінили. */
+internal fun Persisted.withSchedule(address: Address, cached: CachedSchedule): Persisted {
+    if (addresses.none { it.id == address.id && samePlace(it, address) }) return this
+    return copy(schedules = schedules + (address.id to cached))
+}

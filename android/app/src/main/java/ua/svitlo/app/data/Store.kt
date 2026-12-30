@@ -11,8 +11,6 @@ class Store(context: Context) {
         encodeDefaults = true
         prettyPrint = true
     }
-    private val lock = Any()
-
     fun read(): Persisted = synchronized(lock) {
         if (!file.exists() || file.length() == 0L) return Persisted()
         try {
@@ -31,5 +29,17 @@ class Store(context: Context) {
             file.writeText(text)
             tmp.delete()
         }
+    }
+
+    /** Читає і записує без проміжку, у який міг би втрутитися інший запис. */
+    fun update(block: (Persisted) -> Persisted) = synchronized(lock) {
+        val before = read()
+        val after = block(before)
+        if (after !== before) write(after)
+    }
+
+    private companion object {
+        // Один на процес: у файл пишуть і екран, і фонове оновлення.
+        val lock = Any()
     }
 }

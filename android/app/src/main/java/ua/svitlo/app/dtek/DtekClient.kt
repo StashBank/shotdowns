@@ -41,8 +41,10 @@ import kotlin.coroutines.resume
 /**
  * ДТЕК віддає графік лише з браузера: сторінка ставить cookie Imperva і CSRF.
  * WebView відкриває /ua/shutdowns і викликає той самий /ua/ajax, що й сайт.
+ *
+ * [headless]: WebView не вставлено в екран, для фонового оновлення.
  */
-class DtekClient(context: Context) {
+class DtekClient(context: Context, private val headless: Boolean = false) {
     private val appContext = context.applicationContext
     private val mutex = Mutex()
     private val pending = ConcurrentHashMap<String, CompletableDeferred<String>>()
@@ -201,10 +203,12 @@ class DtekClient(context: Context) {
         if (crashed || destroyed) {
             throw DtekException("Браузер застосунку зупинився. Закрийте Світло і відкрийте знову.")
         }
-        try {
-            withTimeout(ATTACH_TIMEOUT_MS) { attached.first { it != null && it === webViewFlow.value } }
-        } catch (e: TimeoutCancellationException) {
-            throw DtekException("Браузер застосунку ще не готовий")
+        if (!headless) {
+            try {
+                withTimeout(ATTACH_TIMEOUT_MS) { attached.first { it != null && it === webViewFlow.value } }
+            } catch (e: TimeoutCancellationException) {
+                throw DtekException("Браузер застосунку ще не готовий")
+            }
         }
         if (!force && pageReady && System.currentTimeMillis() - openedAt < SESSION_MS) {
             val snap = try {
@@ -344,6 +348,8 @@ class DtekClient(context: Context) {
                 }
             }
             addJavascriptInterface(Bridge(), BRIDGE)
+            // Без розміру сторінка вважала б, що вікно 0×0.
+            if (headless) layout(0, 0, 1080, 1920)
         }
     }
 
