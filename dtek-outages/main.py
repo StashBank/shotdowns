@@ -5,16 +5,17 @@
 """
 from __future__ import annotations
 
-import asyncio, hashlib, hmac, json, logging, mimetypes, os, re, secrets, sqlite3, threading, time, uuid
+import asyncio, hashlib, hmac, json, logging, mimetypes, os, re, secrets, sqlite3, threading, time, urllib.error, urllib.request, uuid
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from playwright.async_api import async_playwright
 
@@ -30,6 +31,7 @@ HEADLESS = os.getenv("HEADLESS", "1") != "0"       # HEADLESS=0, якщо WAF б
 APP_TOKEN = os.getenv("APP_TOKEN", "")
 PUSH_TOKEN = os.getenv("PUSH_TOKEN", "")
 DB_PATH = Path(os.getenv("DB_PATH", Path(__file__).resolve().parent / "data" / "filters.db"))
+APK_URL = "https://github.com/StashBank/shotdowns/releases/latest/download/svitlo.apk"
 NICK_RE = re.compile(r"^[\w]{2,32}$")
 PW_ITERS = 120_000
 
@@ -270,7 +272,7 @@ async def api_error_handler(_: Request, exc: ApiError):
 
 @app.middleware("http")
 async def require_token(request: Request, call_next):
-    if APP_TOKEN and request.url.path.startswith("/api/") and request.url.path != "/api/health" and not request.url.path.startswith("/api/ingest"):
+    if APP_TOKEN and request.url.path.startswith("/api/") and request.url.path not in ("/api/health", "/api/apk") and not request.url.path.startswith("/api/ingest"):
         got = request.headers.get("x-app-token", "")
         if not secrets.compare_digest(got, APP_TOKEN):
             return JSONResponse({"detail": "Немає доступу", "code": "app"}, status_code=401)
@@ -519,6 +521,52 @@ def delete_filter(user_id: str, fid: str) -> None:
 @app.get("/api/health")
 def health():
     return {"ok": True}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_no_redirect = urllib.request.build_opener(_NoRedirect)
+_apk_link = ("", 0.0)
+
+
+@app.get("/api/apk")
+def apk():
+    """Останній APK з GitHub Releases, але повз github.com.
+
+    Посилання на github.com на телефоні перехоплює застосунок GitHub, і файл не
+    завантажується. Тому сервер сам проходить переспрямування і віддає браузеру
+    адресу файлу у сховищі GitHub. Вона діє лише кілька хвилин.
+    """
+    global _apk_link
+    url, found = _apk_link
+    if not url or time.monotonic() - found > 60:
+        url = _apk_file_url()
+        if url:
+            _apk_link = (url, time.monotonic())
+    return RedirectResponse(url or APK_URL, status_code=302, headers={"Cache-Control": "no-store"})
+
+
+def _apk_file_url() -> str | None:
+    url = APK_URL
+    try:
+        for _ in range(5):
+            if urlsplit(url).hostname != "github.com":
+                return url
+            try:
+                # Саме GET: на HEAD GitHub дає адресу, яка не працює для завантаження.
+                with _no_redirect.open(url, timeout=10):
+                    return None
+            except urllib.error.HTTPError as e:
+                target = e.headers.get("Location")
+                if e.code not in (301, 302, 303, 307, 308) or not target:
+                    raise
+                url = urljoin(url, target)
+    except OSError as e:
+        log.warning("APK на GitHub: %s", e)
+    return None
 
 
 @app.post("/api/register")
