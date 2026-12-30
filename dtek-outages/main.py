@@ -5,11 +5,11 @@
 """
 from __future__ import annotations
 
-import asyncio, hashlib, hmac, json, logging, mimetypes, os, re, secrets, sqlite3, time, uuid
+import asyncio, hashlib, hmac, json, logging, mimetypes, os, re, secrets, sqlite3, threading, time, uuid
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 from contextlib import asynccontextmanager, contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -141,6 +141,7 @@ _cache: dict = {}
 _refreshing: set = set()
 _next_refresh: dict = {}
 _dtek_down_until = 0.0
+_push_lock = threading.Lock()
 
 
 def _cache_id(key) -> str:
@@ -658,13 +659,7 @@ def ingest(request: Request, body: dict = Body(...)):
     city = str(body.get("city") or "").strip()
     street = str(body.get("street") or "").strip()
     payload = body.get("payload")
-    if not city or not street or not isinstance(payload, dict):
-        raise HTTPException(400, "Потрібні city, street і payload")
-    fact = payload.get("fact")
-    if not isinstance(fact, dict) or not isinstance(fact.get("data"), dict) or not isinstance(payload.get("data"), dict):
-        raise HTTPException(400, "Це не графік ДТЕК")
-    if len(json.dumps(payload)) > 1_500_000:
-        raise HTTPException(413, "Графік завеликий")
+    _check_schedule(city, street, payload)
     _store_cache(("home", city, street), payload)
     global _dtek_down_until
     _dtek_down_until = 0.0
@@ -672,9 +667,60 @@ def ingest(request: Request, body: dict = Body(...)):
     return {"ok": True}
 
 
+@app.post("/api/schedule")
+def push_schedule(request: Request, body: dict = Body(...)):
+    """Графік, який Android-застосунок щойно отримав від ДТЕК."""
+    user = require_user(request)
+    city = str(body.get("city") or "").strip()
+    street = str(body.get("street") or "").strip()
+    payload = body.get("payload")
+    _check_schedule(city, street, payload)
+    with _db() as conn:
+        own = conn.execute(
+            "SELECT 1 FROM filters WHERE user_id = ? AND city = ? AND street = ? LIMIT 1",
+            (user["id"], city, street),
+        ).fetchone()
+    if own is None:
+        raise HTTPException(403, "Цієї вулиці немає у ваших адресах")
+    updated = _fact_updated(payload)
+    # Час із майбутнього заблокував би всі наступні оновлення з телефонів.
+    if updated is None or updated > datetime.now(TZ) + timedelta(minutes=15) or not _covers_today(payload):
+        raise HTTPException(400, "Графік не на сьогодні або без часу оновлення")
+    key = ("home", city, street)
+    with _push_lock:
+        hit = _cache.get(key) or _load_cache(key)
+        known = _fact_updated(hit[1]) if hit else None
+        if known and known > updated:
+            return {"ok": True, "stored": False}
+        _store_cache(key, payload)
+    log.info("Графік з телефона збережено: %s, %s", city, street)
+    return {"ok": True, "stored": True}
+
+
+def _fact_updated(payload) -> datetime | None:
+    fact = payload.get("fact") if isinstance(payload, dict) else None
+    try:
+        return datetime.strptime(str(fact["update"]).strip(), "%d.%m.%Y %H:%M").replace(tzinfo=TZ)
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
+def _check_schedule(city: str, street: str, payload) -> None:
+    if not city or not street or not isinstance(payload, dict):
+        raise HTTPException(400, "Потрібні city, street і payload")
+    fact = payload.get("fact")
+    if not isinstance(fact, dict) or not isinstance(fact.get("data"), dict) or not isinstance(payload.get("data"), dict):
+        raise HTTPException(400, "Це не графік ДТЕК")
+    if len(json.dumps(payload)) > 1_500_000:
+        raise HTTPException(413, "Графік завеликий")
+
+
 @app.get("/api/lookup")
 async def lookup(city: str = Query(...), street: str = Query(...), house: str = Query(...)):
-    return normalize(await street_payload(city, street), house)
+    data = normalize(await street_payload(city, street), house)
+    hit = _cache.get(("home", city, street))
+    data["received"] = int(hit[0] * 1000) if hit else None  # коли графік потрапив на сервер
+    return data
 
 
 @app.get("/api/raw")  # для налагодження: сира відповідь ДТЕК
