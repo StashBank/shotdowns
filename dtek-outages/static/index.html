@@ -46,6 +46,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--now);outline-of
 .hour span{display:block;text-align:center;font-size:.68rem;line-height:1.25;color:var(--mute);font-variant-numeric:tabular-nums}
 .hour.now .bar{box-shadow:inset 0 0 0 2px var(--now)}
 .hour.now span{color:var(--ink);font-weight:700}
+.note.old{color:var(--ink);border-left:3px solid var(--now);padding-left:8px}
 .line{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 .line:first-child{margin-top:0;padding-top:0;border-top:0}
 .line-name{font-weight:700;margin:0 0 2px}
@@ -90,6 +91,7 @@ const results = {};            // id -> {data, savedAt, place, stale} | {error}
 const CACHE_KEY = "dtek.schedules";
 const CACHE_TTL = 30 * 60 * 1000;
 const REQUEST_TIMEOUT = 45000;
+const OLD_AFTER = 3 * 60 * 60 * 1000;   // після цього попереджаємо, що сервер давно не отримував графік
 let editId = null;
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -253,6 +255,15 @@ function timeline(day, nowMin) {
   return `<div class="hours" role="list">${items}</div>`;
 }
 
+function receivedNote(at) {
+  if (!at) return "";
+  const d = new Date(at), today = d.toDateString() === new Date().toDateString();
+  const time = d.toLocaleString("uk-UA", {...(today ? {} : {day: "2-digit", month: "2-digit"}), hour: "2-digit", minute: "2-digit"});
+  return Date.now() - at > OLD_AFTER
+    ? `<p class="note old">Графік міг змінитися: сервер востаннє отримав його ${today ? "о " : ""}${esc(time)}.</p>`
+    : `<p class="note">Сервер отримав графік ${today ? "о " : ""}${esc(time)}.</p>`;
+}
+
 function render() {
   const el = $("#list"), now = kyivNow();
   if (!filters.length) { el.innerHTML = `<div class="empty">Додайте адресу, і графік буде тут одним дотиком.</div>`; return; }
@@ -271,7 +282,7 @@ function render() {
       };
       body = (info.start_date ? `<p class="note">${esc(info.sub_type || info.type || "Відключення")}: ${esc(info.start_date)} – ${esc(info.end_date || "")}</p>` : "") +
         lines.map(block).join("") +
-        `<p class="note">${lines.length > 1 ? "" : esc(lines[0].name || "Графік")}${d.updated ? (lines.length > 1 ? "Оновлено " : ", оновлено ") + esc(d.updated) : ""}</p>`;
+        `<p class="note">${lines.length > 1 ? "" : esc(lines[0].name || "Графік")}${d.updated ? (lines.length > 1 ? "Оновлено " : ", оновлено ") + esc(d.updated) : ""}</p>` + receivedNote(d.received);
     }
     return `<section class="card"><h2>${esc(f.name)}</h2><div class="addr">${esc(f.city)}, ${esc(f.street)}, ${esc(f.house)}</div>${body}
       <div class="row"><button data-edit="${f.id}">Змінити</button><button data-del="${f.id}">Видалити</button></div></section>`;

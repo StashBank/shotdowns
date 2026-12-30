@@ -1,4 +1,4 @@
-const C = "svitlo-v8";
+const C = "svitlo-v9";
 const DATA = "svitlo-data-v1";
 const SHELL = ["/", "/login.html", "/account.html", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png", "/icon-maskable-192.png", "/icon-maskable-512.png", "/apple-touch-icon.png"];
 const DATA_PATH = new Set(["/api/lookup", "/api/cities", "/api/streets", "/api/houses"]);

@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 import ua.svitlo.app.data.AccountUser
 import ua.svitlo.app.data.Address
 import ua.svitlo.app.data.ApiException
@@ -51,6 +52,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private val stateFlow = MutableStateFlow(UiState(appVersion = installedVersion(app)))
     private val accountLock = Mutex()
     private val scheduleCache = LinkedHashMap<String, CachedSchedule>()
+    private val toPush = LinkedHashMap<Pair<String, String>, JsonObject>()
     private var refreshJob: Job? = null
     private var houseJob: Job? = null
     private var generation = 0
@@ -421,6 +423,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             first.none { it.id == address.id && samePlace(it, address) }
         }
         val addedNote = fetchSchedules(added)
+        pushSchedules()
         val note = addedNote ?: firstNote
         if (accountNote != null || first.isNotEmpty() || added.isNotEmpty() || stateFlow.value.cards.isEmpty()) {
             stateFlow.update { it.copy(banner = joinNotes(accountNote, note)) }
@@ -465,6 +468,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             for (address in group) {
                 try {
                     val schedule = parseSchedule(payload, address.house)
+                    toPush[streetKey] = payload
                     updateCard(address.id) {
                         it.copy(
                             loading = false,
@@ -484,6 +488,26 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             persist()
         }
         return STALE_BANNER.takeIf { hasKept(targetIds) }
+    }
+
+    /** Окремо від оновлення, щоб повільний сервер не тримав екран. Якщо надсилання не вдалося, графік піде з наступним оновленням. */
+    private fun pushSchedules() {
+        val batch = toPush.toMap()
+        toPush.clear()
+        val token = sessionToken
+        val access = appToken
+        if (token.isBlank() || batch.isEmpty()) return
+        viewModelScope.launch {
+            for ((place, payload) in batch) {
+                try {
+                    withContext(Dispatchers.IO) { api.pushSchedule(token, access, place.first, place.second, payload) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "push ${place.first}, ${place.second}: ${e.message}")
+                }
+            }
+        }
     }
 
     private fun hasKept(ids: Set<String>): Boolean =

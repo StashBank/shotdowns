@@ -7,7 +7,9 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 
 internal const val SVITLO_API = "https://svitlo-vyshneve.duckdns.org"
 
@@ -23,6 +25,13 @@ internal fun readApiError(status: Int, body: String): ApiException {
     val code = (obj?.get("code") as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     return ApiException(status, detail ?: "Помилка $status", code)
 }
+
+internal fun scheduleBody(city: String, street: String, payload: JsonObject): String =
+    buildJsonObject {
+        put("city", city.trim())
+        put("street", street.trim())
+        put("payload", payload)
+    }.toString()
 
 class SvitloApi(private val base: String = SVITLO_API) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -56,6 +65,11 @@ class SvitloApi(private val base: String = SVITLO_API) {
 
     fun deleteFilter(token: String, appToken: String, id: String) {
         call("DELETE", "filters/${encode(id)}", null, token, appToken)
+    }
+
+    /** Відповідь ДТЕК як є, щоб вебверсія показувала той самий графік. */
+    fun pushSchedule(token: String, appToken: String, city: String, street: String, payload: JsonObject) {
+        call("POST", "schedule", scheduleBody(city, street, payload), token, appToken)
     }
 
     private fun credentials(nickname: String, password: String): String =
