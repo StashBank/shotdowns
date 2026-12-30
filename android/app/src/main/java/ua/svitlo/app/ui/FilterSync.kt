@@ -2,6 +2,8 @@ package ua.svitlo.app.ui
 
 import ua.svitlo.app.data.Address
 import ua.svitlo.app.data.CachedSchedule
+import ua.svitlo.app.data.Persisted
+import ua.svitlo.app.data.samePlace
 
 internal fun guestFiltersToUpload(local: List<Address>, remoteIds: Set<String>): List<Address> =
     local.filter { address ->
@@ -12,9 +14,6 @@ internal fun guestFiltersToUpload(local: List<Address>, remoteIds: Set<String>):
             address.street.isNotBlank() &&
             address.house.isNotBlank()
     }
-
-internal fun samePlace(a: Address, b: Address): Boolean =
-    a.city == b.city && a.street == b.street && a.house == b.house
 
 internal fun applyRemoteAddresses(
     cards: List<CardUi>,
@@ -35,5 +34,16 @@ internal fun applyRemoteAddresses(
                 fromCache = cached != null,
             )
         }
+    }
+}
+
+/** Підхоплює графіки, які фонове оновлення зберегло новішими за показані. */
+internal fun adoptNewer(cards: List<CardUi>, saved: Persisted): List<CardUi> = cards.map { card ->
+    val cached = saved.schedules[card.address.id]
+    val same = saved.addresses.any { it.id == card.address.id && samePlace(it, card.address) }
+    if (cached == null || !same || cached.savedAt <= card.savedAt) {
+        card
+    } else {
+        card.copy(schedule = cached.schedule, savedAt = cached.savedAt, fromCache = false, error = null)
     }
 }

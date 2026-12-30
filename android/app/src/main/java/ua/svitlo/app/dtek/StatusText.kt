@@ -101,7 +101,7 @@ fun scheduleNote(schedule: Schedule): String {
     }
 }
 
-private fun hhmm(totalMinutes: Int): String {
+internal fun hhmm(totalMinutes: Int): String {
     val hour = Math.floorDiv(totalMinutes, 60) % 24
     val minute = Math.floorMod(totalMinutes, 60)
     return "%02d:%02d".format(hour, minute)

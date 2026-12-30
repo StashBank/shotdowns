@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import ua.svitlo.app.background.ChangeNotifier
 import ua.svitlo.app.data.AccountUser
 import ua.svitlo.app.data.Address
 import ua.svitlo.app.data.ApiException
@@ -34,6 +35,7 @@ import ua.svitlo.app.data.Store
 import ua.svitlo.app.data.SvitloApi
 import ua.svitlo.app.data.fetchLatestVersion
 import ua.svitlo.app.data.isNewerVersion
+import ua.svitlo.app.data.samePlace
 import ua.svitlo.app.dtek.DtekClient
 import ua.svitlo.app.dtek.DtekException
 import ua.svitlo.app.dtek.DtekPageException
@@ -48,6 +50,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private val store = Store(app)
     private val client = DtekClient(app)
     private val api = SvitloApi()
+    private val notifier = ChangeNotifier(app)
     private val ready = CompletableDeferred<Unit>()
     private val stateFlow = MutableStateFlow(UiState(appVersion = installedVersion(app)))
     private val accountLock = Mutex()
@@ -374,6 +377,8 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                 // PullToRefreshBox лишає індикатор на екрані, якщо refreshing вимкнути раніше, ніж екран перемалюється.
                 if (showIndicator) delay(MIN_INDICATOR_MS)
                 ready.await()
+                val saved = withContext(Dispatchers.IO) { store.read() }
+                stateFlow.update { it.copy(cards = adoptNewer(it.cards, saved)) }
                 val done = withTimeoutOrNull(REFRESH_LIMIT_MS) {
                     doRefresh(force)
                     true
@@ -462,6 +467,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                 try {
                     val schedule = parseSchedule(payload, address.house)
                     toPush[streetKey] = payload
+                    val old = stateFlow.value.cards.firstOrNull { it.address.id == address.id }?.schedule
                     updateCard(address.id) {
                         it.copy(
                             loading = false,
@@ -471,6 +477,8 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                             error = null,
                         )
                     }
+                    // Застосунок могли згорнути, поки ДТЕК відповідав.
+                    notifier.notifyIfChanged(address, old, schedule)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
