@@ -63,4 +63,8 @@ data class UiState(
     val guestAddresses: List<Address> = emptyList(),
     val auth: AuthUi? = null,
     val cabinet: CabinetUi? = null,
+    val appVersion: String? = null,
+    /** Версія з GitHub Releases, новіша за встановлену. */
+    val newVersion: String? = null,
+    val askUpdate: Boolean = false,
 )

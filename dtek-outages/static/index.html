@@ -25,6 +25,7 @@ button{font:inherit;border:1px solid var(--line);background:var(--card);color:va
 a.nick{align-self:center;font-weight:600;font-size:.95rem;color:inherit;text-decoration:none}
 a.nick:empty{display:none}
 a.nick:hover,a.nick:focus-visible{text-decoration:underline}
+a.apk{display:inline-block;padding:8px 0;color:inherit}
 button.primary{background:var(--off);color:#fff;border-color:var(--off)}
 button:focus-visible,input:focus-visible{outline:3px solid var(--now);outline-offset:2px}
 .card{background:var(--card);border-radius:14px;padding:16px;margin-bottom:12px;border:1px solid var(--line)}
@@ -63,6 +64,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
   <header><h1>Світло</h1><div class="row" style="margin:0"><a id="nick" class="nick" href="/account.html"></a><button id="account" type="button">Увійти</button><button id="refresh" type="button">Оновити</button><button id="add" class="primary" type="button">Додати адресу</button></div></header>
   <div id="list"></div>
   <p class="note" id="stamp"></p>
+  <p class="note"><a class="apk" href="https://github.com/StashBank/shotdowns/releases/latest/download/svitlo.apk">Застосунок для Android (APK)</a></p>
 </main>
 
 <dialog id="dlg">

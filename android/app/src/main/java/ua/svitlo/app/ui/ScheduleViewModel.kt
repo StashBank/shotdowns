@@ -3,6 +3,7 @@ package ua.svitlo.app.ui
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.util.Log
 import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
@@ -30,6 +31,8 @@ import ua.svitlo.app.data.CachedSchedule
 import ua.svitlo.app.data.Persisted
 import ua.svitlo.app.data.Store
 import ua.svitlo.app.data.SvitloApi
+import ua.svitlo.app.data.fetchLatestVersion
+import ua.svitlo.app.data.isNewerVersion
 import ua.svitlo.app.dtek.DtekClient
 import ua.svitlo.app.dtek.DtekException
 import ua.svitlo.app.dtek.DtekPageException
@@ -45,7 +48,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private val client = DtekClient(app)
     private val api = SvitloApi()
     private val ready = CompletableDeferred<Unit>()
-    private val stateFlow = MutableStateFlow(UiState())
+    private val stateFlow = MutableStateFlow(UiState(appVersion = installedVersion(app)))
     private val accountLock = Mutex()
     private val scheduleCache = LinkedHashMap<String, CachedSchedule>()
     private var refreshJob: Job? = null
@@ -54,6 +57,9 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private var saving = false
     private var sessionToken = ""
     private var appToken = ""
+    private var updateJob: Job? = null
+    private var updateCheckedAt: Long? = null
+    private var dismissedVersion: String? = null
 
     val state: StateFlow<UiState> = stateFlow.asStateFlow()
     val webView: StateFlow<WebView> = client.webView
@@ -76,6 +82,31 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshIfStale() {
         if (refreshJob?.isActive == true) return
         startRefresh { false }
+    }
+
+    /** Старт застосунку і повернення до нього: чи є новіша версія на GitHub. */
+    fun checkForUpdate() {
+        val current = stateFlow.value.appVersion ?: return
+        val last = updateCheckedAt
+        if (updateJob?.isActive == true) return
+        if (last != null && SystemClock.elapsedRealtime() - last < UPDATE_CHECK_MS) return
+        updateJob = viewModelScope.launch {
+            try {
+                val latest = withContext(Dispatchers.IO) { fetchLatestVersion() }
+                updateCheckedAt = SystemClock.elapsedRealtime()
+                if (latest == null || !isNewerVersion(latest, current)) return@launch
+                stateFlow.update { it.copy(newVersion = latest, askUpdate = latest != dismissedVersion) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "update check: ${e.message}")
+            }
+        }
+    }
+
+    fun closeUpdate() {
+        dismissedVersion = stateFlow.value.newVersion
+        stateFlow.update { it.copy(askUpdate = false) }
     }
 
     fun retry() {
@@ -731,6 +762,9 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun installedVersion(app: Application): String? =
+        runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull()
+
     private fun online(): Boolean = try {
         val manager = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
             ?: return true
@@ -753,6 +787,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         const val MAX_INDICATOR_MS = 20_000L
         const val REFRESH_LIMIT_MS = 180_000L
         const val STREETS_TTL_MS = 24 * 60 * 60 * 1000L
+        const val UPDATE_CHECK_MS = 6 * 60 * 60 * 1000L
         const val OFFLINE_BANNER = "Немає мережі, показано збережений графік."
         const val STALE_BANNER = "ДТЕК не відповів, показано збережений графік."
     }
