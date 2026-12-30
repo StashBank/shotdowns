@@ -28,8 +28,9 @@ FETCH_TIMEOUT = 45                                 # скільки чекати
 log = logging.getLogger("svitlo")
 SESSION_TTL = 1800                                 # як часто перевідкривати сторінку
 HEADLESS = os.getenv("HEADLESS", "1") != "0"       # HEADLESS=0, якщо WAF блокує headless
-APP_TOKEN = os.getenv("APP_TOKEN", "")
 PUSH_TOKEN = os.getenv("PUSH_TOKEN", "")
+# id акаунта, з телефона якого приймаємо графіки. Не нік: репозиторій публічний, а id не підробити реєстрацією.
+PUSH_USER_ID = os.getenv("PUSH_USER_ID", "").strip()
 DB_PATH = Path(os.getenv("DB_PATH", Path(__file__).resolve().parent / "data" / "filters.db"))
 APK_URL = "https://github.com/StashBank/shotdowns/releases/latest/download/svitlo.apk"
 NICK_RE = re.compile(r"^[\w]{2,32}$")
@@ -268,15 +269,6 @@ async def api_error_handler(_: Request, exc: ApiError):
     if exc.code:
         body["code"] = exc.code
     return JSONResponse(body, status_code=exc.status)
-
-
-@app.middleware("http")
-async def require_token(request: Request, call_next):
-    if APP_TOKEN and request.url.path.startswith("/api/") and request.url.path not in ("/api/health", "/api/apk") and not request.url.path.startswith("/api/ingest"):
-        got = request.headers.get("x-app-token", "")
-        if not secrets.compare_digest(got, APP_TOKEN):
-            return JSONResponse({"detail": "Немає доступу", "code": "app"}, status_code=401)
-    return await call_next(request)
 
 
 def _init_db(conn: sqlite3.Connection) -> None:
@@ -717,8 +709,13 @@ def ingest(request: Request, body: dict = Body(...)):
 
 @app.post("/api/schedule")
 def push_schedule(request: Request, body: dict = Body(...)):
-    """Графік, який Android-застосунок щойно отримав від ДТЕК."""
+    """Графік, який Android-застосунок щойно отримав від ДТЕК.
+
+    Його бачать усі, а реєстрація відкрита, тож приймаємо лише від акаунта PUSH_USER_ID.
+    """
     user = require_user(request)
+    if not PUSH_USER_ID or user["id"] != PUSH_USER_ID:
+        raise HTTPException(403, "Графіки приймаються лише від власника")
     city = str(body.get("city") or "").strip()
     street = str(body.get("street") or "").strip()
     payload = body.get("payload")

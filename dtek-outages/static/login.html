@@ -58,7 +58,6 @@ input{font:inherit;padding:10px;border-radius:8px;border:1px solid var(--line);b
   </section>
 </main>
 <script>
-const APP_TOKEN_KEY = "dtek.token";
 const SESSION_KEY = "dtek.session";
 const USER_KEY = "dtek.user";
 
@@ -68,20 +67,12 @@ function enter(data) {
   location.href = "/";
 }
 
-async function api(path, body, retried) {
+async function api(path, body) {
   const headers = new Headers({"Content-Type": "application/json"});
-  const appToken = localStorage.getItem(APP_TOKEN_KEY);
-  if (appToken) headers.set("X-App-Token", appToken);
   const r = await fetch("/api/" + path, {method: "POST", headers, body: JSON.stringify(body)});
   const text = await r.text();
   let j = null;
   if (text) { try { j = JSON.parse(text); } catch { j = null; } }
-  if (!retried && r.status === 401 && (j?.code === "app" || j?.detail === "Немає доступу")) {
-    const entered = prompt("Код доступу");
-    if (!entered) throw new Error("Немає доступу");
-    localStorage.setItem(APP_TOKEN_KEY, entered.trim());
-    return api(path, body, true);
-  }
   if (!r.ok) throw new Error((j && typeof j.detail === "string" && j.detail) || `Помилка ${r.status}`);
   return j;
 }

@@ -58,7 +58,6 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private var generation = 0
     private var saving = false
     private var sessionToken = ""
-    private var appToken = ""
     private var updateJob: Job? = null
     private var updateCheckedAt: Long? = null
     private var dismissedVersion: String? = null
@@ -184,7 +183,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                 cabinet = null,
                 houseOptions = emptyList(),
                 housesLoading = false,
-                auth = AuthUi(appToken = appToken),
+                auth = AuthUi(),
             )
         }
     }
@@ -216,8 +215,6 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onRegisterPassword(value: String) = updateAuth { it.copy(registerPassword = value.take(128), registerError = null) }
 
-    fun onAppToken(value: String) = updateAuth { it.copy(appToken = value.take(128), loginError = null, registerError = null) }
-
     fun onCurrentPassword(value: String) = updateCabinet { it.copy(currentPassword = value.take(128), error = null, ok = null) }
 
     fun onNewPassword(value: String) = updateCabinet { it.copy(newPassword = value.take(128), error = null, ok = null) }
@@ -240,9 +237,8 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 ready.await()
                 val token = sessionToken
-                val access = appToken
                 withContext(Dispatchers.IO) {
-                    api.changePassword(token, access, form.currentPassword, form.newPassword)
+                    api.changePassword(token, form.currentPassword, form.newPassword)
                 }
                 stateFlow.update { state ->
                     if (state.cabinet == null) state else state.copy(cabinet = CabinetUi(ok = "Пароль змінено"))
@@ -262,7 +258,6 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
 
     fun logout() {
         val token = sessionToken
-        val access = appToken
         viewModelScope.launch {
             ready.await()
             accountLock.withLock {
@@ -271,7 +266,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                 persist()
             }
             withContext(Dispatchers.IO) {
-                runCatching { if (token.isNotBlank()) api.logout(token, access) }
+                runCatching { if (token.isNotBlank()) api.logout(token) }
             }
         }
     }
@@ -299,8 +294,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                 accountLock.withLock {
                     val saved = if (sessionToken.isNotBlank()) {
                         val token = sessionToken
-                        val access = appToken
-                        withContext(Dispatchers.IO) { api.saveFilter(token, access, address) }
+                        withContext(Dispatchers.IO) { api.saveFilter(token, address) }
                     } else {
                         address
                     }
@@ -344,8 +338,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                 accountLock.withLock {
                     if (sessionToken.isNotBlank()) {
                         val token = sessionToken
-                        val access = appToken
-                        withContext(Dispatchers.IO) { api.deleteFilter(token, access, id) }
+                        withContext(Dispatchers.IO) { api.deleteFilter(token, id) }
                     }
                     scheduleCache.remove(id)
                     stateFlow.update { state ->
@@ -495,12 +488,11 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         val batch = toPush.toMap()
         toPush.clear()
         val token = sessionToken
-        val access = appToken
         if (token.isBlank() || batch.isEmpty()) return
         viewModelScope.launch {
             for ((place, payload) in batch) {
                 try {
-                    withContext(Dispatchers.IO) { api.pushSchedule(token, access, place.first, place.second, payload) }
+                    withContext(Dispatchers.IO) { api.pushSchedule(token, place.first, place.second, payload) }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -576,7 +568,6 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val data = withContext(Dispatchers.IO) { store.read() }
             sessionToken = data.sessionToken
-            appToken = data.appToken
             scheduleCache.clear()
             scheduleCache.putAll(data.schedules)
             val signedIn = data.sessionToken.isNotBlank() && data.userId.isNotBlank()
@@ -616,7 +607,6 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             sessionToken = sessionToken,
             userId = user?.id.orEmpty(),
             nickname = user?.nickname.orEmpty(),
-            appToken = appToken,
             guestAddresses = if (user == null) state.cards.map { it.address } else state.guestAddresses,
         )
         withContext(Dispatchers.IO) { store.write(data) }
@@ -649,31 +639,28 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 ready.await()
-                val access = auth.appToken.trim().ifBlank { appToken }
                 val result = withContext(Dispatchers.IO) {
-                    if (register) api.register(nickname, password, access) else api.login(nickname, password, access)
+                    if (register) api.register(nickname, password) else api.login(nickname, password)
                 }
-                accountLock.withLock { acceptSession(result, access) }
+                accountLock.withLock { acceptSession(result) }
                 refresh()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val ask = e is ApiException && e.code == "app"
                 updateAuth { form ->
                     val message = apiMessage(e)
                     if (register) {
-                        form.copy(busy = false, pending = null, askAppToken = form.askAppToken || ask, registerError = message)
+                        form.copy(busy = false, pending = null, registerError = message)
                     } else {
-                        form.copy(busy = false, pending = null, askAppToken = form.askAppToken || ask, loginError = message)
+                        form.copy(busy = false, pending = null, loginError = message)
                     }
                 }
             }
         }
     }
 
-    private suspend fun acceptSession(result: AuthResponse, access: String) {
+    private suspend fun acceptSession(result: AuthResponse) {
         sessionToken = result.token
-        if (access.isNotBlank()) appToken = access
         stateFlow.update { it.copy(user = result.user, auth = null, cabinet = null) }
         persist()
     }
@@ -691,7 +678,6 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                     dropSession()
                     "Потрібен вхід"
                 }
-                "app" -> "Немає доступу. Вкажіть код доступу під час входу."
                 else -> null
             }
         } catch (e: Exception) {
@@ -703,20 +689,19 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun pullFiltersLocked() {
         val token = sessionToken
         if (token.isBlank()) return
-        val access = appToken
-        var remote = withContext(Dispatchers.IO) { api.listFilters(token, access) }
+        var remote = withContext(Dispatchers.IO) { api.listFilters(token) }
         val known = remote.map { it.id }.toMutableSet()
         val pending = guestFiltersToUpload(stateFlow.value.guestAddresses, known)
         val left = mutableListOf<Address>()
         for (address in pending) {
             try {
-                val saved = withContext(Dispatchers.IO) { api.saveFilter(token, access, address) }
+                val saved = withContext(Dispatchers.IO) { api.saveFilter(token, address) }
                 remote = remote + saved
                 known += saved.id
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiException) {
-                if (e.code == "auth" || e.code == "app") throw e
+                if (e.code == "auth") throw e
                 left += address
             } catch (_: Exception) {
                 left += address

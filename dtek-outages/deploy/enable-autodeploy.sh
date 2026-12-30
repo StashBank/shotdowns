@@ -2,8 +2,8 @@
 # Один раз підключає автоматичний деплой із GitHub Actions. Запуск з комп'ютера,
 # де виконано gcloud auth login:
 #   ./deploy/enable-autodeploy.sh
-# Створює ключ, який уміє лише запускати svitlo-update, вмикає код доступу,
-# деплоїть main цим ключем і кладе ключ у секрет DEPLOY_SSH_KEY.
+# Запам'ятовує на сервері акаунт, з телефона якого приймати графіки, створює
+# ключ, який уміє лише запускати svitlo-update, деплоїть main цим ключем і кладе ключ у секрет DEPLOY_SSH_KEY.
 set -euo pipefail
 
 REPO=StashBank/shotdowns
@@ -15,15 +15,31 @@ if [[ -z "$ZONE" || "$ZONE" == *$'\n'* ]]; then
   exit 1
 fi
 
+if [[ -z "${NICK:-}" ]]; then
+  read -r -p "Ваш нік у Світлі (з цього акаунта сервер прийматиме графіки): " NICK < /dev/tty
+fi
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 ssh-keygen -q -t ed25519 -N '' -C svitlo-deploy -f "$tmp/key"
 
 echo "1/3 Готую сервер…"
-gcloud compute ssh "$NAME" --zone "$ZONE" --command "sudo PUB='$(cat "$tmp/key.pub")' bash -s" <<'REMOTE'
+gcloud compute ssh "$NAME" --zone "$ZONE" --command "sudo PUB='$(cat "$tmp/key.pub")' NICK64='$(printf %s "$NICK" | base64 | tr -d '\n')' bash -s" <<'REMOTE'
 set -euo pipefail
 ENV=/etc/svitlo.env
 [[ -f /opt/svitlo/main.py && -f "$ENV" ]] || { echo "На цій VM немає Світла." >&2; exit 1; }
+DB="$(sed -n 's/^DB_PATH=//p' "$ENV")"
+owner="$(/opt/svitlo/.venv/bin/python - "${DB:-/opt/svitlo/data/filters.db}" "$NICK64" <<'PY'
+import base64, sqlite3, sys
+conn = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+nick = base64.b64decode(sys.argv[2]).decode().strip()
+row = conn.execute("SELECT id FROM users WHERE nickname_key = ?", (nick.casefold(),)).fetchone()
+if row is None:
+    names = ", ".join(r[0] for r in conn.execute("SELECT nickname FROM users ORDER BY created_at"))
+    sys.exit(f"Акаунта «{nick}» немає. Є такі: {names or 'жодного'}. Запустіть команду ще раз.")
+print(row[0])
+PY
+)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -41,12 +57,10 @@ echo 'svitlo-deploy ALL=(root) NOPASSWD: /usr/local/sbin/svitlo-update ""' > "$w
 visudo -cqf "$work/sudoers"
 install -o root -g root -m 0440 "$work/sudoers" /etc/sudoers.d/svitlo-deploy
 
-if ! grep -qE '^APP_TOKEN=.+' "$ENV"; then
-  sed -i '/^APP_TOKEN=/d' "$ENV"
-  [[ -z "$(tail -c1 "$ENV")" ]] || echo >> "$ENV"
-  echo "APP_TOKEN=$(/opt/svitlo/.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(9))')" >> "$ENV"
-fi
-echo "Код доступу: $(sed -n 's/^APP_TOKEN=//p' "$ENV")"
+# Код доступу більше не використовується.
+sed -i '/^APP_TOKEN=/d; /^PUSH_USER_ID=/d' "$ENV"
+[[ -z "$(tail -c1 "$ENV")" ]] || echo >> "$ENV"
+echo "PUSH_USER_ID=${owner}" >> "$ENV"
 REMOTE
 
 echo "2/3 Деплою…"

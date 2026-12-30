@@ -73,6 +73,5 @@ data class Persisted(
     val sessionToken: String = "",
     val userId: String = "",
     val nickname: String = "",
-    val appToken: String = "",
     val guestAddresses: List<Address> = emptyList(),
 )

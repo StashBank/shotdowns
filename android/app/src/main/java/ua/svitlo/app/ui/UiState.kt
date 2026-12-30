@@ -28,8 +28,6 @@ data class AuthUi(
     val loginPassword: String = "",
     val registerNick: String = "",
     val registerPassword: String = "",
-    val appToken: String = "",
-    val askAppToken: Boolean = false,
     val loginError: String? = null,
     val registerError: String? = null,
     val busy: Boolean = false,
