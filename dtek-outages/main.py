@@ -28,6 +28,8 @@ log = logging.getLogger("svitlo")
 SESSION_TTL = 1800                                 # як часто перевідкривати сторінку
 HEADLESS = os.getenv("HEADLESS", "1") != "0"       # HEADLESS=0, якщо WAF блокує headless
 PUSH_TOKEN = os.getenv("PUSH_TOKEN", "")
+# id акаунта, з телефона якого приймаємо графіки. Не нік: репозиторій публічний, а id не підробити реєстрацією.
+PUSH_USER_ID = os.getenv("PUSH_USER_ID", "").strip()
 DB_PATH = Path(os.getenv("DB_PATH", Path(__file__).resolve().parent / "data" / "filters.db"))
 NICK_RE = re.compile(r"^[\w]{2,32}$")
 PW_ITERS = 120_000
@@ -661,10 +663,11 @@ def ingest(request: Request, body: dict = Body(...)):
 def push_schedule(request: Request, body: dict = Body(...)):
     """Графік, який Android-застосунок щойно отримав від ДТЕК.
 
-    Його бачить лише той самий акаунт. Реєстрація відкрита, тож спільний графік
-    змінює тільки /api/ingest: інакше сторонній міг би підмінити його всім.
+    Його бачать усі, а реєстрація відкрита, тож приймаємо лише від акаунта PUSH_USER_ID.
     """
     user = require_user(request)
+    if not PUSH_USER_ID or user["id"] != PUSH_USER_ID:
+        raise HTTPException(403, "Графіки приймаються лише від власника")
     city = str(body.get("city") or "").strip()
     street = str(body.get("street") or "").strip()
     payload = body.get("payload")
@@ -680,9 +683,8 @@ def push_schedule(request: Request, body: dict = Body(...)):
     # Час із майбутнього заблокував би всі наступні оновлення з телефонів.
     if updated is None or updated > datetime.now(TZ) + timedelta(minutes=15) or not _covers_today(payload):
         raise HTTPException(400, "Графік не на сьогодні або без часу оновлення")
-    key = _phone_key(user["id"], city, street)
+    key = ("home", city, street)
     with _push_lock:
-        _drop_old_phone_schedules()
         hit = _cache.get(key) or _load_cache(key)
         known = _fact_updated(hit[1]) if hit else None
         if known and known > updated:
@@ -690,36 +692,6 @@ def push_schedule(request: Request, body: dict = Body(...)):
         _store_cache(key, payload)
     log.info("Графік з телефона збережено: %s, %s", city, street)
     return {"ok": True, "stored": True}
-
-
-def _phone_key(user_id: str, city: str, street: str) -> tuple:
-    return ("phone", user_id, city, street)
-
-
-def _drop_old_phone_schedules() -> None:
-    limit = datetime.now(TZ) - timedelta(days=2)
-    for key, (saved, _) in list(_cache.items()):
-        if key[0] == "phone" and saved < limit.timestamp():
-            _cache.pop(key, None)
-    with _db() as conn:
-        conn.execute(
-            "DELETE FROM dtek_cache WHERE key LIKE '[\"phone\",%' AND saved_at < ?", (limit.isoformat(),)
-        )
-
-
-def _own_schedule(request: Request, city: str, street: str):
-    """(час, графік), який надіслав телефон цього акаунта, якщо він на сьогодні."""
-    user = user_from_request(request)
-    if not user:
-        return None
-    key = _phone_key(user["id"], city, street)
-    hit = _cache.get(key) or _load_cache(key)
-    return hit if hit and _covers_today(hit[1]) else None
-
-
-def _freshness(hit) -> tuple:
-    updated = _fact_updated(hit[1])
-    return (updated.timestamp() if updated else 0, hit[0])
 
 
 def _fact_updated(payload) -> datetime | None:
@@ -741,19 +713,10 @@ def _check_schedule(city: str, street: str, payload) -> None:
 
 
 @app.get("/api/lookup")
-async def lookup(request: Request, city: str = Query(...), street: str = Query(...), house: str = Query(...)):
-    own = _own_schedule(request, city, street)
-    try:
-        payload = await street_payload(city, street)
-        hit = _cache.get(("home", city, street)) or (time.time(), payload)
-    except HTTPException:
-        if not own:
-            raise
-        hit = own
-    if own:
-        hit = max(hit, own, key=_freshness)
-    data = normalize(hit[1], house)
-    data["received"] = int(hit[0] * 1000)  # коли графік потрапив на сервер
+async def lookup(city: str = Query(...), street: str = Query(...), house: str = Query(...)):
+    data = normalize(await street_payload(city, street), house)
+    hit = _cache.get(("home", city, street))
+    data["received"] = int(hit[0] * 1000) if hit else None  # коли графік потрапив на сервер
     return data
 
 
