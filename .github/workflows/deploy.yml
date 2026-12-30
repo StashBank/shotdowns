@@ -1,0 +1,47 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "dtek-outages/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SITE: svitlo-vyshneve.duckdns.org
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Update the server
+        id: update
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning::Сервер не оновлено: немає секрету DEPLOY_SSH_KEY. Запустіть dtek-outages/deploy/enable-autodeploy.sh."
+            exit 0
+          fi
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key"
+          ssh -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 \
+            -o StrictHostKeyChecking=accept-new "svitlo-deploy@$SITE" </dev/null
+          echo "updated=1" >> "$GITHUB_OUTPUT"
+
+      - name: Check that the site serves this version
+        if: steps.update.outputs.updated == '1'
+        run: |
+          for f in index.html sw.js; do
+            curl -fsS -m 30 "https://$SITE/$f" | cmp - "dtek-outages/static/$f"
+          done
