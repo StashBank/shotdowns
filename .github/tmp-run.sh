@@ -6,6 +6,6 @@ adb shell am instrument -w ua.svitlo.app.test/androidx.test.runner.AndroidJUnitR
 adb logcat -d -v time > out/logcat.txt
 echo "=== CHECK"; grep -E "I/CHECK|W/Svitlo|E/Svitlo" out/logcat.txt || true
 echo "=== CRASH"; adb logcat -d -b crash | tail -60
-echo "=== APP"; grep -E "ua\.svitlo|chromium|cr_|WebView|AndroidRuntime|libc  |DEBUG  |TestRunner" out/logcat.txt | grep -v "I/CHECK" | cut -c1-260 | tail -90
+echo "=== APP"; grep -E "Killing.*svitlo|chromium|WM-|chromium|AndroidRuntime|TestRunner" out/logcat.txt | grep -v "I/CHECK" | cut -c1-260 | tail -30
 adb pull /sdcard/Android/data/ua.svitlo.app/files out/shots || true
 grep -q "^OK" out/result.txt
