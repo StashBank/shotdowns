@@ -1,12 +1,16 @@
 package ua.svitlo.app.ui
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -78,11 +82,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
+import ua.svitlo.app.background.ChangeNotifier
 import ua.svitlo.app.data.APK_URL
 import ua.svitlo.app.data.DaySchedule
 import ua.svitlo.app.data.Schedule
@@ -119,12 +125,16 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(5 * 60 * 1000)
-            vm.refreshIfStale()
+    LaunchedEffect(lifecycle) {
+        // Згорнутий застосунок оновлює RefreshWorker.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(5 * 60 * 1000)
+                vm.refreshIfStale()
+            }
         }
     }
+    AskNotifications(hasAddresses = state.cards.isNotEmpty())
     val overlay = state.editor != null || state.auth != null || state.cabinet != null
     BackHandler(enabled = overlay) {
         when {
@@ -298,6 +308,21 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                 }
             }
         }
+    }
+}
+
+/** Питаємо один раз, коли вже є адреса, про яку сповіщати. Далі це вмикають у налаштуваннях Android. */
+@Composable
+private fun AskNotifications(hasAddresses: Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(hasAddresses) {
+        if (!hasAddresses || ChangeNotifier.allowed(context)) return@LaunchedEffect
+        val prefs = context.getSharedPreferences("notifications", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("asked", false)) return@LaunchedEffect
+        prefs.edit().putBoolean("asked", true).apply()
+        launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }
 
