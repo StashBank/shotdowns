@@ -47,7 +47,11 @@ data class CabinetUi(
 
 data class UiState(
     val cards: List<CardUi> = emptyList(),
+    val loaded: Boolean = false,
+    /** Лоудер після натискання «Оновити» або потягування. */
     val refreshing: Boolean = false,
+    /** Іде будь-яке оновлення, зокрема тихе у фоні. */
+    val updating: Boolean = false,
     val showBrowser: Boolean = false,
     val banner: String? = null,
     val editor: EditorUi? = null,

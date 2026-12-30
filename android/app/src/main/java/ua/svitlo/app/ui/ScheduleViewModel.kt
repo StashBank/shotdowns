@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import ua.svitlo.app.data.AccountUser
 import ua.svitlo.app.data.Address
 import ua.svitlo.app.data.ApiException
@@ -338,18 +339,34 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         val gen = ++generation
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
+            val hideIndicator = launch {
+                delay(MAX_INDICATOR_MS)
+                if (gen == generation) stateFlow.update { it.copy(refreshing = false) }
+            }
             try {
+                stateFlow.update { it.copy(refreshing = showIndicator) }
+                // PullToRefreshBox лишає індикатор на екрані, якщо refreshing вимкнути раніше, ніж екран перемалюється.
+                if (showIndicator) delay(MIN_INDICATOR_MS)
                 ready.await()
-                doRefresh(showIndicator, force)
+                val done = withTimeoutOrNull(REFRESH_LIMIT_MS) {
+                    doRefresh(force)
+                    true
+                }
+                if (done == null) {
+                    val waiting = stateFlow.value.cards.filter { it.loading }.map { it.address.id }.toSet()
+                    failCards(waiting, "ДТЕК не відповів вчасно")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "refresh", e)
             } finally {
+                hideIndicator.cancel()
                 if (gen == generation) {
                     stateFlow.update { state ->
                         state.copy(
                             refreshing = false,
+                            updating = false,
                             cards = state.cards.map { if (it.loading) it.copy(loading = false) else it },
                         )
                     }
@@ -363,31 +380,26 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         return stateFlow.value.cards.filter { force(it.address) || needsRefresh(it, now) }.map { it.address }
     }
 
-    private suspend fun showRefreshing() {
-        if (stateFlow.value.refreshing) return
-        stateFlow.update { it.copy(refreshing = true) }
-        // PullToRefreshBox лишає індикатор на екрані, якщо refreshing вимкнути раніше, ніж екран перемалюється.
-        delay(MIN_INDICATOR_MS)
+    private suspend fun doRefresh(force: (Address) -> Boolean) {
+        // Спершу графіки, а вже потім список адрес: повільний сервер акаунтів не має затримувати ДТЕК.
+        val first = refreshTargets(force)
+        val firstNote = fetchSchedules(first)
+        stateFlow.update { it.copy(updating = false) }
+        val accountNote = syncAccountList()
+        val added = refreshTargets { false }.filter { address ->
+            first.none { it.id == address.id && samePlace(it, address) }
+        }
+        val addedNote = fetchSchedules(added)
+        val note = addedNote ?: firstNote
+        if (accountNote != null || first.isNotEmpty() || added.isNotEmpty() || stateFlow.value.cards.isEmpty()) {
+            stateFlow.update { it.copy(banner = joinNotes(accountNote, note)) }
+        }
     }
 
-    private suspend fun doRefresh(showIndicator: Boolean, force: (Address) -> Boolean) {
-        // Список адрес звіряємо щоразу, але без лоудера, якщо графіки ще свіжі.
-        if (showIndicator || refreshTargets(force).isNotEmpty()) showRefreshing()
-        val accountNote = syncAccountList()
-        val targets = refreshTargets(force)
-        if (targets.isEmpty()) {
-            if (accountNote != null || stateFlow.value.cards.isEmpty()) {
-                stateFlow.update { it.copy(banner = accountNote) }
-            }
-            return
-        }
-        showRefreshing()
-        if (!online()) {
-            failCards(targets.map { it.id }.toSet(), "Немає з’єднання з інтернетом")
-            val kept = stateFlow.value.cards.any { it.address.id in targets.map { addr -> addr.id } && it.schedule != null }
-            stateFlow.update { it.copy(banner = joinNotes(accountNote, if (kept) OFFLINE_BANNER else null)) }
-            return
-        }
+    /** Повертає пояснення, якщо замість нового графіка лишився збережений. */
+    private suspend fun fetchSchedules(targets: List<Address>): String? {
+        if (targets.isEmpty()) return null
+        stateFlow.update { it.copy(updating = true) }
         val targetIds = targets.map { it.id }.toSet()
         stateFlow.update { state ->
             state.copy(
@@ -395,6 +407,10 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                     if (card.address.id in targetIds) card.copy(loading = true, error = null) else card
                 },
             )
+        }
+        if (!online()) {
+            failCards(targetIds, "Немає з’єднання з інтернетом")
+            return OFFLINE_BANNER.takeIf { hasKept(targetIds) }
         }
         var pageError: DtekPageException? = null
         for ((streetKey, group) in targets.groupBy { it.city to it.street }) {
@@ -430,18 +446,17 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    updateCard(address.id) {
-                        it.copy(loading = false, schedule = null, savedAt = 0, fromCache = false, error = userMessage(e))
-                    }
+                    Log.w(TAG, "parse ${address.house}: ${e.message}")
+                    failCards(setOf(address.id), userMessage(e))
                 }
             }
             persist()
         }
-        val stale = stateFlow.value.cards.any { it.fromCache }
-        stateFlow.update {
-            it.copy(banner = joinNotes(accountNote, if (stale) STALE_BANNER else null))
-        }
+        return STALE_BANNER.takeIf { hasKept(targetIds) }
     }
+
+    private fun hasKept(ids: Set<String>): Boolean =
+        stateFlow.value.cards.any { it.address.id in ids && it.fromCache }
 
     private fun failCards(ids: Set<String>, message: String) {
         stateFlow.update { state ->
@@ -529,6 +544,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) {
             Log.e(TAG, "Не вдалося прочитати збережене", e)
         } finally {
+            stateFlow.update { it.copy(loaded = true) }
             if (!ready.isCompleted) ready.complete(Unit)
         }
     }
@@ -734,6 +750,8 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val TAG = "Svitlo"
         const val MIN_INDICATOR_MS = 300L
+        const val MAX_INDICATOR_MS = 20_000L
+        const val REFRESH_LIMIT_MS = 180_000L
         const val STREETS_TTL_MS = 24 * 60 * 60 * 1000L
         const val OFFLINE_BANNER = "Немає мережі, показано збережений графік."
         const val STALE_BANNER = "ДТЕК не відповів, показано збережений графік."

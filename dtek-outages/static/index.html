@@ -84,7 +84,10 @@ const APP_TOKEN_KEY = "dtek.token";
 const SESSION_KEY = "dtek.session";
 const USER_KEY = "dtek.user";
 let filters = [];
-const results = {};            // id -> {data} | {error}
+const results = {};            // id -> {data, savedAt, place, stale} | {error}
+const CACHE_KEY = "dtek.schedules";
+const CACHE_TTL = 30 * 60 * 1000;
+const REQUEST_TIMEOUT = 45000;
 let editId = null;
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -119,6 +122,39 @@ function renderAccount() {
   $("#account").textContent = u ? "Вийти" : "Увійти";
 }
 
+const placeOf = f => JSON.stringify([f.city, f.street, f.house]);
+function readSchedules() {
+  try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "{}") || {}; }
+  catch { return {}; }
+}
+function saveSchedule(f, data, savedAt) {
+  const all = readSchedules();
+  all[placeOf(f)] = {data, savedAt};
+  const recent = Object.entries(all).sort((a, b) => b[1].savedAt - a[1].savedAt).slice(0, 20);
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify(Object.fromEntries(recent))); } catch {}
+}
+function restoreSchedules() {
+  const saved = readSchedules();
+  for (const f of filters) {
+    const place = placeOf(f), hit = saved[place];
+    if (results[f.id]?.place !== place) delete results[f.id];
+    if (!results[f.id] && hit?.data) results[f.id] = {data: hit.data, savedAt: hit.savedAt, place};
+  }
+}
+function needsRefresh(f) {
+  const r = results[f.id];
+  if (!r?.data || r.stale) return true;
+  const age = Date.now() - r.savedAt;
+  return !(age >= 0 && age < CACHE_TTL);
+}
+function kyivNow() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Kiev", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date()).map(x => [x.type, x.value]));
+  return {date: `${p.year}-${p.month}-${p.day}`, minute: Number(p.hour) * 60 + Number(p.minute)};
+}
+
 async function api(path, params = {}, opts = {}) {
   const headers = new Headers(opts.headers || {});
   const appToken = localStorage.getItem(APP_TOKEN_KEY);
@@ -127,8 +163,17 @@ async function api(path, params = {}, opts = {}) {
   if (session) headers.set("Authorization", "Bearer " + session);
   if (opts.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   const qs = Object.keys(params).length ? "?" + new URLSearchParams(params) : "";
-  const r = await fetch(`/api/${path}${qs}`, {method: opts.method || "GET", headers, body: opts.body});
-  const text = await r.text();
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT);
+  let r, text;
+  try {
+    r = await fetch(`/api/${path}${qs}`, {method: opts.method || "GET", headers, body: opts.body, signal: abort.signal, cache: "no-store"});
+    text = await r.text();
+  } catch (e) {
+    throw new Error(abort.signal.aborted ? "Сервер не відповів вчасно" : "Немає з’єднання з інтернетом");
+  } finally {
+    clearTimeout(timer);
+  }
   let j = null;
   if (text) { try { j = JSON.parse(text); } catch { j = null; } }
   if (r.status === 401 && !opts._retried && (j?.code === "app" || j?.detail === "Немає доступу")) {
@@ -142,7 +187,7 @@ async function api(path, params = {}, opts = {}) {
     renderAccount();
   }
   if (!r.ok) throw new Error((j && typeof j.detail === "string" && j.detail) || `Помилка ${r.status}`);
-  if (j && typeof j === "object" && !Array.isArray(j) && r.headers.get("X-Svitlo-Cached") === "1") j._cached = true;
+  if (j && typeof j === "object" && !Array.isArray(j) && r.headers.get("X-Svitlo-Cached") === "1") j._cached = Date.parse(r.headers.get("Date")) || Date.now();
   return j;
 }
 
@@ -207,7 +252,7 @@ function timeline(day, nowMin) {
 }
 
 function render() {
-  const el = $("#list");
+  const el = $("#list"), now = kyivNow();
   if (!filters.length) { el.innerHTML = `<div class="empty">Додайте адресу, і графік буде тут одним дотиком.</div>`; return; }
   el.innerHTML = filters.map(f => {
     const r = results[f.id];
@@ -216,10 +261,10 @@ function render() {
     if (r?.data) {
       const d = r.data, info = d.info || {}, lines = linesOf(d);
       const block = line => {
-        const st = status({days: line.days || [], now: d.now});
-        const days = (line.days || []).filter(x => x.date >= d.now.date).slice(0, 2);
+        const st = status({days: line.days || [], now});
+        const days = (line.days || []).filter(x => x.date >= now.date).slice(0, 2);
         return `<div class="line">${lines.length > 1 ? `<div class="line-name">${esc(line.name || "Лінія")}</div>` : ""}<div class="status ${st.cls}">${esc(st.text)}</div>` +
-          days.map((x, k) => `<div class="day">${k ? "Завтра" : "Сьогодні"}, ${x.date.slice(8)}.${x.date.slice(5,7)}</div>${timeline(x, x.date === d.now.date ? d.now.minute : null)}`).join("") +
+          days.map((x, k) => `<div class="day">${k ? "Завтра" : "Сьогодні"}, ${x.date.slice(8)}.${x.date.slice(5,7)}</div>${timeline(x, x.date === now.date ? now.minute : null)}`).join("") +
           `</div>`;
       };
       body = (info.start_date ? `<p class="note">${esc(info.sub_type || info.type || "Відключення")}: ${esc(info.start_date)} – ${esc(info.end_date || "")}</p>` : "") +
@@ -232,31 +277,73 @@ function render() {
 }
 
 async function load(f) {
+  const place = placeOf(f);
   try {
     const data = await api("lookup", {city:f.city, street:f.street, house:f.house});
-    const cached = !!data._cached;
+    const old = results[f.id], copyAt = data._cached;
     delete data._cached;
-    results[f.id] = {data, cached};
-  } catch (e) { results[f.id] = {error: e.message}; }
+    if (copyAt && old?.data && old.place === place) old.stale = true;
+    else {
+      const savedAt = copyAt || Date.now();
+      results[f.id] = {data, savedAt, place, stale: !!copyAt};
+      saveSchedule(f, data, savedAt);
+    }
+  } catch (e) {
+    const old = results[f.id];
+    results[f.id] = old?.data && old.place === place ? {...old, stale: true} : {error: e.message, place};
+  }
   render();
 }
-async function loadAll() {
-  let filtersNote = "";
-  try { await loadFilters(); }
-  catch (e) {
-    filtersNote = e.message;
-    if (!currentUser()) filters = readLocal();
+function stamp(note, updating) {
+  const shown = filters.map(f => results[f.id]).filter(r => r?.data);
+  const parts = note ? [note + "."] : [];
+  if (shown.length) {
+    const at = new Date(Math.min(...shown.map(r => r.savedAt)));
+    const today = at.toDateString() === new Date().toDateString();
+    const time = at.toLocaleString("uk-UA", {...(today ? {} : {day: "2-digit", month: "2-digit"}), hour: "2-digit", minute: "2-digit"});
+    if (updating) parts.push(`Збережений графік, ${time}. Оновлюю…`);
+    else {
+      if (shown.some(r => r.stale)) parts.push("Не вдалося оновити, показано збережений графік.");
+      parts.push("Оновлено " + time);
+    }
   }
-  renderAccount();
-  render();
-  if (!filters.length) {
-    if (filtersNote) $("#stamp").textContent = filtersNote;
-    return;
+  $("#stamp").textContent = parts.join(" ");
+}
+let running = 0, generation = 0;
+// Спершу показуємо збережене. force: кнопка «Оновити», тягне все незалежно від віку.
+async function loadAll(force = false) {
+  if (running && !force) return;
+  const run = ++generation;
+  running = run;
+  try {
+    const tried = new Set();
+    const fetchDue = async all => {
+      const due = filters.filter(f => !tried.has(placeOf(f)) && (all || needsRefresh(f)));
+      due.forEach(f => tried.add(placeOf(f)));
+      if (!due.length) return;
+      stamp("", true);
+      await Promise.all(due.map(load));
+    };
+    filters = readLocal();
+    restoreSchedules();
+    renderAccount();
+    render();
+    stamp("", false);
+    let note = "";
+    const sync = loadFilters().catch(e => {
+      note = e.message;
+      if (!currentUser()) filters = readLocal();
+    });
+    await Promise.all([fetchDue(force), sync]);
+    if (run !== generation) return;
+    restoreSchedules();
+    renderAccount();
+    render();
+    await fetchDue(false);
+    if (run === generation) stamp(note, false);
+  } finally {
+    if (running === run) running = 0;
   }
-  await Promise.all(filters.map(load));
-  const cached = filters.some(f => results[f.id]?.cached);
-  const time = (cached ? "Немає мережі, показано збережений графік. " : "") + "Оновлено " + new Date().toLocaleTimeString("uk-UA", {hour:"2-digit", minute:"2-digit"});
-  $("#stamp").textContent = filtersNote ? `${filtersNote}. ${time}` : time;
 }
 
 // ---- форма ----
@@ -280,7 +367,7 @@ $("#fStreet").addEventListener("change", () => suggest("house"));
 $("#fHouse").addEventListener("focus", () => suggest("house"));
 $("#add").onclick = () => openForm();
 $("#cancel").onclick = () => $("#dlg").close();
-$("#refresh").onclick = loadAll;
+$("#refresh").onclick = () => loadAll(true);
 $("#account").onclick = async () => {
   if (!currentUser()) { location.href = "/login.html"; return; }
   if (!confirm("Вийти з акаунта?")) return;
@@ -288,7 +375,7 @@ $("#account").onclick = async () => {
   clearSession();
   for (const k of Object.keys(results)) delete results[k];
   renderAccount();
-  await loadAll();
+  await loadAll(true);
 };
 $("#form").addEventListener("submit", async () => {
   const f = {id: editId || uuid(), name:$("#fName").value.trim(), city:$("#fCity").value.trim(), street:$("#fStreet").value.trim(), house:$("#fHouse").value.trim()};
@@ -297,8 +384,9 @@ $("#form").addEventListener("submit", async () => {
     const i = filters.findIndex(x => x.id === saved.id);
     i < 0 ? filters.push(saved) : (filters[i] = saved);
     writeLocal(filters);
+    restoreSchedules();
     render();
-    load(saved);
+    load(saved).then(() => stamp("", false));
   } catch (err) {
     $("#fErr").textContent = err.message;
     $("#dlg").showModal();
@@ -319,7 +407,8 @@ $("#list").addEventListener("click", async e => {
 });
 
 renderAccount();
-loadAll(); setInterval(loadAll, 5 * 60 * 1000);
+loadAll(); setInterval(() => loadAll(), 5 * 60 * 1000);
+setInterval(render, 60 * 1000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) loadAll(); });
 
 if ("serviceWorker" in navigator) {
