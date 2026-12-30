@@ -71,7 +71,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TileMode
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -84,9 +87,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import java.time.Instant
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
 import ua.svitlo.app.background.ChangeNotifier
 import ua.svitlo.app.data.APK_URL
@@ -336,7 +337,8 @@ private fun ScheduleList(
     onDelete: (String) -> Unit,
 ) {
     val palette = LocalSchedulePalette.current
-    val footer = footerText(state)
+    val warning = staleWarning(state.cards, state.offline, now.toLocalDate())
+    val footer = footerText(state, now, warned = warning != null)
     PullToRefreshBox(
         isRefreshing = state.refreshing,
         onRefresh = onRefresh,
@@ -355,6 +357,9 @@ private fun ScheduleList(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (warning != null) {
+                item { StaleWarning(warning) }
+            }
             if (footer != null) {
                 item {
                     Text(footer, color = palette.mute, fontSize = 13.sp)
@@ -382,6 +387,21 @@ private fun ScheduleList(
             }
         }
     }
+}
+
+@Composable
+private fun StaleWarning(text: String) {
+    Text(
+        text,
+        color = MaterialTheme.colorScheme.onSurface,
+        fontSize = 15.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .border(2.dp, LocalSchedulePalette.current.now, RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
+            .padding(12.dp),
+    )
 }
 
 @Composable
@@ -575,16 +595,15 @@ private fun UpdateLink(version: String?, newVersion: String?, modifier: Modifier
     )
 }
 
-private fun footerText(state: UiState): String? {
+private fun footerText(state: UiState, now: ZonedDateTime, warned: Boolean): String? {
     if (state.cards.isEmpty() && state.banner == null) return null
     val savedAt = oldestSavedAt(state.cards)
-    val time = if (savedAt > 0) {
-        val saved = Instant.ofEpochMilli(savedAt).atZone(KYIV)
-        val pattern = if (saved.toLocalDate() == ZonedDateTime.now(KYIV).toLocalDate()) "HH:mm" else "dd.MM HH:mm"
-        val at = saved.format(DateTimeFormatter.ofPattern(pattern))
-        if (state.updating) "Збережений графік, $at. Оновлюю…" else "Оновлено $at"
-    } else {
-        null
+    val at = savedTime(savedAt, now.toLocalDate())
+    val time = when {
+        savedAt == 0L -> null
+        state.updating -> "Збережений графік, $at. Оновлюю…"
+        warned -> null
+        else -> "Оновлено $at"
     }
     return listOfNotNull(state.banner, time).joinToString(" ").ifBlank { null }
 }

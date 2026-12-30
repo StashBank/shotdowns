@@ -1,5 +1,6 @@
 package ua.svitlo.app.ui
 
+import java.time.LocalDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ua.svitlo.app.data.Address
 import ua.svitlo.app.data.Schedule
+import ua.svitlo.app.dtek.KYIV
 
 class CachePolicyTest {
     private val now = 1_800_000_000_000L
@@ -41,6 +43,25 @@ class CachePolicyTest {
     fun showsTheOldestSavedTime() {
         assertEquals(now - 20 * 60_000, oldestSavedAt(listOf(card(5), card(20), CardUi(address))))
         assertEquals(0L, oldestSavedAt(listOf(CardUi(address))))
+    }
+
+    @Test
+    fun warnsThatTheSavedScheduleMayBeOutdated() {
+        val saved = LocalDateTime.of(2026, 12, 30, 14, 20).atZone(KYIV)
+        val today = saved.toLocalDate()
+        val fresh = CardUi(address, Schedule(), savedAt = saved.toInstant().toEpochMilli())
+        val kept = fresh.copy(fromCache = true)
+
+        assertNull(staleWarning(listOf(fresh), offline = false, today))
+        assertNull(staleWarning(listOf(CardUi(address)), offline = true, today))
+        assertEquals(
+            "Немає з’єднання. Показано останнє збережене оновлення, 14:20. Дані можуть бути неактуальні.",
+            staleWarning(listOf(fresh), offline = true, today),
+        )
+        assertEquals(
+            "Не вдалося оновити графік. Показано останнє збережене оновлення, 30.12 14:20. Дані можуть бути неактуальні.",
+            staleWarning(listOf(kept), offline = false, today.plusDays(1)),
+        )
     }
 
     @Test

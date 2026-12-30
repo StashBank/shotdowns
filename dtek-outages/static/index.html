@@ -55,6 +55,8 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--now);outline-of
 .hour.now .bar{box-shadow:inset 0 0 0 2px var(--now)}
 .hour.now span{color:var(--ink);font-weight:700}
 .note.old{color:var(--ink);border-left:3px solid var(--now);padding-left:8px}
+.warn{border-left:4px solid var(--now);border-radius:8px;background:var(--card);padding:10px 12px;margin:0 0 12px}
+.warn:empty{display:none}
 .line{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 .line:first-child{margin-top:0;padding-top:0;border-top:0}
 .line-name{font-weight:700;margin:0 0 2px}
@@ -71,6 +73,7 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 <body>
 <main>
   <header><h1>Світло</h1><div class="row" style="margin:0"><a id="nick" class="nick" href="/account.html"></a><button id="account" type="button">Увійти</button><button id="refresh" type="button">Оновити</button><button id="add" class="primary" type="button">Додати адресу</button></div></header>
+  <p id="warn" class="warn" role="status"></p>
   <div id="list"></div>
   <p class="note" id="stamp"></p>
   <!-- Офіційні бейджі Google Play та App Store дозволені лише для застосунків, які є в магазинах,
@@ -112,6 +115,7 @@ const CACHE_TTL = 30 * 60 * 1000;
 const REQUEST_TIMEOUT = 45000;
 const OLD_AFTER = 3 * 60 * 60 * 1000;   // після цього попереджаємо, що сервер давно не отримував графік
 let editId = null;
+let disconnected = false;     // останній запит не дійшов до сервера
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const uuid = () => "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
@@ -190,7 +194,9 @@ async function api(path, params = {}, opts = {}) {
   try {
     r = await fetch(`/api/${path}${qs}`, {method: opts.method || "GET", headers, body: opts.body, signal: abort.signal, cache: "no-store"});
     text = await r.text();
+    disconnected = r.headers.get("X-Svitlo-Cached") === "1";
   } catch (e) {
+    disconnected = true;
     throw new Error(abort.signal.aborted ? "Сервер не відповів вчасно" : "Немає з’єднання з інтернетом");
   } finally {
     clearTimeout(timer);
@@ -277,6 +283,7 @@ function receivedNote(at) {
 
 function render() {
   const el = $("#list"), now = kyivNow();
+  renderWarning();
   if (!filters.length) { el.innerHTML = `<div class="empty">Додайте адресу, і графік буде тут одним дотиком.</div>`; return; }
   el.innerHTML = filters.map(f => {
     const r = results[f.id];
@@ -318,18 +325,30 @@ async function load(f) {
   }
   render();
 }
+function savedTime(shown) {
+  const at = new Date(Math.min(...shown.map(r => r.savedAt)));
+  const today = at.toDateString() === new Date().toDateString();
+  return at.toLocaleString("uk-UA", {...(today ? {} : {day: "2-digit", month: "2-digit"}), hour: "2-digit", minute: "2-digit"});
+}
+function warning() {
+  const offline = !navigator.onLine || disconnected;
+  const kept = filters.map(f => results[f.id]).filter(r => r?.data && (offline || r.stale));
+  if (!kept.length) return "";
+  return `${offline ? "Немає з’єднання" : "Не вдалося оновити графік"}. Показано останнє збережене оновлення, ${savedTime(kept)}. Дані можуть бути неактуальні.`;
+}
+function renderWarning() {
+  const text = warning();
+  if ($("#warn").textContent !== text) $("#warn").textContent = text;
+}
 function stamp(note, updating) {
+  renderWarning();
   const shown = filters.map(f => results[f.id]).filter(r => r?.data);
-  const parts = note ? [note + "."] : [];
+  const warned = !!warning();
+  const parts = note && !(warned && disconnected) ? [note + "."] : [];
   if (shown.length) {
-    const at = new Date(Math.min(...shown.map(r => r.savedAt)));
-    const today = at.toDateString() === new Date().toDateString();
-    const time = at.toLocaleString("uk-UA", {...(today ? {} : {day: "2-digit", month: "2-digit"}), hour: "2-digit", minute: "2-digit"});
+    const time = savedTime(shown);
     if (updating) parts.push(`Збережений графік, ${time}. Оновлюю…`);
-    else {
-      if (shown.some(r => r.stale)) parts.push("Не вдалося оновити, показано збережений графік.");
-      parts.push("Оновлено " + time);
-    }
+    else if (!warned) parts.push("Оновлено " + time);
   }
   $("#stamp").textContent = parts.join(" ");
 }
@@ -358,12 +377,14 @@ async function loadAll(force = false) {
       note = e.message;
       if (!currentUser()) filters = readLocal();
     });
-    await Promise.all([fetchDue(force), sync]);
+    await Promise.all([fetchDue(force || disconnected), sync]);
     if (run !== generation) return;
     restoreSchedules();
     renderAccount();
     render();
     await fetchDue(false);
+    // Усе свіже і запитів не було: перевіряємо, чи сервер узагалі доступний.
+    if (!tried.size && !currentUser()) await api("health").catch(() => {});
     if (run === generation) stamp(note, false);
   } finally {
     if (running === run) running = 0;
@@ -433,6 +454,8 @@ $("#list").addEventListener("click", async e => {
 renderAccount();
 loadAll(); setInterval(() => loadAll(), 5 * 60 * 1000);
 setInterval(render, 60 * 1000);
+addEventListener("offline", () => stamp("", false));
+addEventListener("online", () => loadAll(true));
 document.addEventListener("visibilitychange", () => { if (!document.hidden) loadAll(); });
 
 if ("serviceWorker" in navigator) {
