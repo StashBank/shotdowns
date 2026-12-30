@@ -52,6 +52,7 @@ data class UiState(
     val updating: Boolean = false,
     val showBrowser: Boolean = false,
     val banner: String? = null,
+    val offline: Boolean = false,
     val editor: EditorUi? = null,
     val streets: Map<String, List<String>> = emptyMap(),
     val streetsSavedAt: Long = 0,

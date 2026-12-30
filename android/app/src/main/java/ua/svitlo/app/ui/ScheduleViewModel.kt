@@ -2,6 +2,7 @@ package ua.svitlo.app.ui
 
 import android.app.Application
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.SystemClock
 import android.util.Log
@@ -62,6 +63,20 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private var updateCheckedAt: Long? = null
     private var dismissedVersion: String? = null
 
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            viewModelScope.launch {
+                val wasOffline = stateFlow.value.offline
+                stateFlow.update { it.copy(offline = false) }
+                if (wasOffline) refreshIfStale()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            viewModelScope.launch { stateFlow.update { it.copy(offline = true) } }
+        }
+    }
+
     val state: StateFlow<UiState> = stateFlow.asStateFlow()
     val webView: StateFlow<WebView> = client.webView
 
@@ -72,6 +87,9 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch { loadFromDisk() }
+        stateFlow.update { it.copy(offline = !online()) }
+        runCatching { connectivity()?.registerDefaultNetworkCallback(networkCallback) }
+            .onFailure { Log.w(TAG, "network callback: ${it.message}") }
     }
 
     fun markAttached(web: WebView) = client.markAttached(web)
@@ -358,6 +376,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        runCatching { connectivity()?.unregisterNetworkCallback(networkCallback) }
         client.destroy()
     }
 
@@ -409,23 +428,21 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun doRefresh(force: (Address) -> Boolean) {
         // Спершу графіки, а вже потім список адрес: повільний сервер акаунтів не має затримувати ДТЕК.
         val first = refreshTargets(force)
-        val firstNote = fetchSchedules(first)
+        fetchSchedules(first)
         stateFlow.update { it.copy(updating = false) }
         val accountNote = syncAccountList()
         val added = refreshTargets { false }.filter { address ->
             first.none { it.id == address.id && samePlace(it, address) }
         }
-        val addedNote = fetchSchedules(added)
+        fetchSchedules(added)
         pushSchedules()
-        val note = addedNote ?: firstNote
         if (accountNote != null || first.isNotEmpty() || added.isNotEmpty() || stateFlow.value.cards.isEmpty()) {
-            stateFlow.update { it.copy(banner = joinNotes(accountNote, note)) }
+            stateFlow.update { it.copy(banner = accountNote) }
         }
     }
 
-    /** Повертає пояснення, якщо замість нового графіка лишився збережений. */
-    private suspend fun fetchSchedules(targets: List<Address>): String? {
-        if (targets.isEmpty()) return null
+    private suspend fun fetchSchedules(targets: List<Address>) {
+        if (targets.isEmpty()) return
         stateFlow.update { it.copy(updating = true) }
         val targetIds = targets.map { it.id }.toSet()
         stateFlow.update { state ->
@@ -435,9 +452,11 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
                 },
             )
         }
-        if (!online()) {
+        val offline = !online()
+        stateFlow.update { it.copy(offline = offline) }
+        if (offline) {
             failCards(targetIds, "Немає з’єднання з інтернетом")
-            return OFFLINE_BANNER.takeIf { hasKept(targetIds) }
+            return
         }
         var pageError: DtekPageException? = null
         for ((streetKey, group) in targets.groupBy { it.city to it.street }) {
@@ -480,7 +499,6 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             }
             persist()
         }
-        return STALE_BANNER.takeIf { hasKept(targetIds) }
     }
 
     /** Окремо від оновлення, щоб повільний сервер не тримав екран. Якщо надсилання не вдалося, графік піде з наступним оновленням. */
@@ -501,9 +519,6 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-
-    private fun hasKept(ids: Set<String>): Boolean =
-        stateFlow.value.cards.any { it.address.id in ids && it.fromCache }
 
     private fun failCards(ids: Set<String>, message: String) {
         stateFlow.update { state ->
@@ -750,9 +765,6 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun joinNotes(first: String?, second: String?): String? =
-        listOfNotNull(first, second).joinToString(" ").ifBlank { null }
-
     private fun apiMessage(error: Throwable): String = when (error) {
         is ApiException -> error.message ?: "Помилка ${error.status}"
         else -> error.message?.takeIf { it.isNotBlank() } ?: "Немає з’єднання з інтернетом"
@@ -774,9 +786,11 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
     private fun installedVersion(app: Application): String? =
         runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull()
 
+    private fun connectivity(): ConnectivityManager? =
+        getApplication<Application>().getSystemService(ConnectivityManager::class.java)
+
     private fun online(): Boolean = try {
-        val manager = getApplication<Application>().getSystemService(ConnectivityManager::class.java)
-            ?: return true
+        val manager = connectivity() ?: return true
         val network = manager.activeNetwork ?: return false
         val caps = manager.getNetworkCapabilities(network) ?: return false
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -797,7 +811,5 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         const val REFRESH_LIMIT_MS = 180_000L
         const val STREETS_TTL_MS = 24 * 60 * 60 * 1000L
         const val UPDATE_CHECK_MS = 6 * 60 * 60 * 1000L
-        const val OFFLINE_BANNER = "Немає мережі, показано збережений графік."
-        const val STALE_BANNER = "ДТЕК не відповів, показано збережений графік."
     }
 }
