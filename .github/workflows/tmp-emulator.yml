@@ -12,6 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         api: [31, 34, 35]
+        variant: [base, fix, shown]
+    env: { VARIANT: "${{ matrix.variant }}" }
     defaults: { run: { working-directory: android } }
     steps:
       - uses: actions/checkout@v7
@@ -34,4 +36,4 @@ jobs:
           script: bash ../.github/tmp-run.sh
       - if: always()
         uses: actions/upload-artifact@v7
-        with: { name: "emulator-${{ matrix.api }}", path: android/out }
+        with: { name: "emulator-${{ matrix.api }}-${{ matrix.variant }}", path: android/out }

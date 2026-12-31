@@ -67,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TileMode
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -287,6 +288,8 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                             .fillMaxWidth()
                             .height(640.dp)
                             .offset(y = 4000.dp)
+                            // Самого зсуву замало: WebView малює повз обрізання Compose і заливає білим увесь екран.
+                            .drawWithContent {}
                     },
                 )
             }

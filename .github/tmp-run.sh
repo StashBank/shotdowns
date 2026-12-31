@@ -22,20 +22,13 @@ adb logcat -c
 open_app; sleep 15; shot 00-first
 back(){ adb shell input keyevent KEYCODE_HOME; sleep 4; eval "$2"; sleep 2; rec; sleep 2; [ "$3" = recents ] && { adb shell input keyevent KEYCODE_APP_SWITCH; sleep 2; adb shell input keyevent KEYCODE_APP_SWITCH; } || open_app; sleep 1; shot $1-1s; sleep 4; shot $1-5s; endrec $1; }
 back 01-home true
-back 02-home true
-back 03-recents true recents
-back 04-trim "adb shell am send-trim-memory $P COMPLETE" 
 back 05-trimrecents "adb shell am send-trim-memory $P COMPLETE" recents
-back 06-renderer "adb shell 'pkill -f webview.*sandboxed; pkill -f sandboxed_process'"
-sleep 25; shot 06-renderer-30s
-back 07-renderer-recents "adb shell 'pkill -f sandboxed_process'" recents
 back 08-killed "adb shell am kill $P" recents
-back 09-day "adb shell cmd uimode night no; sleep 3; adb shell cmd uimode night yes"
-back 10-screenoff "adb shell input keyevent KEYCODE_SLEEP; sleep 5; adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard"
-adb shell setprop debug.x 1
-back 11-long "sleep 90"
-back 12-long-trim "sleep 20; adb shell am send-trim-memory $P COMPLETE; sleep 40" recents
+back 11-long "sleep 45"
 adb logcat -d -v time > out/logcat.txt
 adb shell dumpsys activity exit-info $P > out/exit.txt
 grep -E "Svitlo|chromium|FATAL|cr_" out/logcat.txt | cut -c1-240 | tail -60
 cat out/result.txt
+
+echo CRASHES; adb logcat -d -b crash | head -45 | cut -c1-300
+for f in 00-first 05-trimrecents-5s 08-killed-1s 08-killed-5s; do ffmpeg -v error -y -i out/$f.png -vf scale=300:-1 -q:v 6 out/s.jpg; echo "IMG $f $(base64 -w0 out/s.jpg)"; done
