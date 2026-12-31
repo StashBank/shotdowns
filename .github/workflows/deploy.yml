@@ -25,7 +25,6 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Update the server
-        id: update
         env:
           KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
@@ -35,13 +34,24 @@ jobs:
           fi
           umask 077
           printf '%s\n' "$KEY" > "$RUNNER_TEMP/key"
-          ssh -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 \
-            -o StrictHostKeyChecking=accept-new "svitlo-deploy@$SITE" </dev/null
-          echo "updated=1" >> "$GITHUB_OUTPUT"
-
-      - name: Check that the site serves this version
-        if: steps.update.outputs.updated == '1'
-        run: |
-          for f in index.html sw.js; do
-            curl -fsS -m 30 "https://$SITE/$f" | cmp - "dtek-outages/static/$f"
+          serves_main() {
+            git fetch -q --depth=1 origin main
+            [ "$(curl -fsS -m 30 "https://$SITE/api/health" | jq -r .version)" = \
+              "$(git show FETCH_HEAD:dtek-outages/main.py | sha256sum | cut -d' ' -f1)" ] || return 1
+            for f in index.html sw.js; do
+              curl -fsS -m 30 "https://$SITE/$f" | cmp - <(git show "FETCH_HEAD:dtek-outages/static/$f") || return 1
+            done
+          }
+          # Right after a merge GitHub can still hand the server the previous main.
+          for attempt in 1 2 3 4 5; do
+            ssh -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 \
+              -o StrictHostKeyChecking=accept-new "svitlo-deploy@$SITE" </dev/null
+            if serves_main; then
+              echo "На сервері працює поточний main."
+              exit 0
+            fi
+            echo "На сервері ще не поточний main, спроба $attempt."
+            sleep 60
           done
+          echo "::error::На сервері працює не той код, що в main."
+          exit 1

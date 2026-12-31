@@ -31,6 +31,8 @@ HEADLESS = os.getenv("HEADLESS", "1") != "0"       # HEADLESS=0, якщо WAF б
 PUSH_TOKEN = os.getenv("PUSH_TOKEN", "")
 # id акаунта, з телефона якого приймаємо графіки. Не нік: репозиторій публічний, а id не підробити реєстрацією.
 PUSH_USER_ID = os.getenv("PUSH_USER_ID", "").strip()
+# За цим деплой перевіряє, що на сервері працює саме щойно злитий код.
+VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 DB_PATH = Path(os.getenv("DB_PATH", Path(__file__).resolve().parent / "data" / "filters.db"))
 APK_URL = "https://github.com/StashBank/shotdowns/releases/latest/download/svitlo.apk"
 NICK_RE = re.compile(r"^[\w]{2,32}$")
@@ -527,7 +529,7 @@ def delete_filter(user_id: str, fid: str) -> None:
 
 @app.get("/api/health")
 def health():
-    return {"ok": True}
+    return {"ok": True, "version": VERSION}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
