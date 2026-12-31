@@ -1,17 +1,13 @@
 package ua.svitlo.app.background
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.ContextCompat
 import java.time.ZonedDateTime
 import ua.svitlo.app.MainActivity
 import ua.svitlo.app.R
@@ -27,7 +23,7 @@ class ChangeNotifier(context: Context) {
     /** Одне сповіщення на адресу: новіша зміна замінює попередню. */
     @SuppressLint("MissingPermission")
     fun notifyIfChanged(address: Address, old: Schedule?, new: Schedule) {
-        if (old == null || AppVisibility.visible || !allowed(context)) return
+        if (old == null || !address.notify || AppVisibility.visible || !allowed(context)) return
         val change = scheduleChange(old, new, ZonedDateTime.now(KYIV)) ?: return
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, "Зміни графіків", NotificationManager.IMPORTANCE_HIGH),
@@ -58,8 +54,6 @@ class ChangeNotifier(context: Context) {
         private const val NOTIFICATION_ID = 1
 
         fun allowed(context: Context): Boolean =
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-                PackageManager.PERMISSION_GRANTED
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 }

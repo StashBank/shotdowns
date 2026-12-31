@@ -8,6 +8,10 @@ enum Notifications {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
     }
 
+    static func blocked() async -> Bool {
+        await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .denied
+    }
+
     static func show(_ address: Address, _ text: String) async {
         let content = UNMutableNotificationContent()
         content.title = "\(address.name): графік змінився"

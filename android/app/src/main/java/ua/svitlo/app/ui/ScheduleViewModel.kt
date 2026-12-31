@@ -307,7 +307,7 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
         updateEditor { it.copy(busy = true, error = null) }
         val existing = stateFlow.value.cards.firstOrNull { it.address.id == editor.id }
         val id = editor.id ?: UUID.randomUUID().toString()
-        val address = Address(id, name, city, street, house)
+        val address = Address(id, name, city, street, house, existing?.address?.notify ?: true)
         houseJob?.cancel()
         viewModelScope.launch {
             try {
@@ -349,6 +349,41 @@ class ScheduleViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 saving = false
             }
+        }
+    }
+
+    /** Чекбокс «Сповіщення про оновлення». Для акаунта вибір зберігає сервер. */
+    fun setNotify(id: String, notify: Boolean) {
+        val before = stateFlow.value.cards.firstOrNull { it.address.id == id }?.address ?: return
+        if (before.notify == notify) return
+        applyNotify(id, notify)
+        viewModelScope.launch {
+            ready.await()
+            try {
+                accountLock.withLock {
+                    val address = stateFlow.value.cards.firstOrNull { it.address.id == id }?.address ?: return@withLock
+                    if (sessionToken.isNotBlank()) {
+                        val token = sessionToken
+                        withContext(Dispatchers.IO) { api.saveFilter(token, address.copy(notify = notify)) }
+                    }
+                    applyNotify(id, notify)
+                    persist()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                applyNotify(id, !notify)
+                persist()
+                if (e is ApiException && e.code == "auth") dropSession()
+                stateFlow.update { it.copy(banner = "Вибір сповіщень не збережено. ${apiMessage(e)}") }
+            }
+        }
+    }
+
+    private fun applyNotify(id: String, notify: Boolean) {
+        updateCard(id) { it.copy(address = it.address.copy(notify = notify)) }
+        stateFlow.update { state ->
+            if (state.user == null) state.copy(guestAddresses = state.cards.map { it.address }) else state
         }
     }
 

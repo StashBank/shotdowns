@@ -33,8 +33,14 @@ internal fun scheduleBody(city: String, street: String, payload: JsonObject): St
         put("payload", payload)
     }.toString()
 
+// encodeDefaults: без notify у запиті сервер лишив би попередній вибір.
+internal val apiJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
 class SvitloApi(private val base: String = SVITLO_API) {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = apiJson
 
     fun login(nickname: String, password: String): AuthResponse =
         post("login", credentials(nickname, password), "", AuthResponse.serializer())
