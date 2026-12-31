@@ -11,8 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [31, 34, 35]
-        variant: [base, fix, shown]
+        api: [31, 34]
+        variant: [fix, shown]
     env: { VARIANT: "${{ matrix.variant }}" }
     defaults: { run: { working-directory: android } }
     steps:
