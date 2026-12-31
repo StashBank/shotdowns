@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,6 +41,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -116,10 +119,13 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
             delay(30_000)
         }
     }
+    val context = LocalContext.current
+    var canNotify by remember { mutableStateOf(ChangeNotifier.allowed(context)) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                canNotify = ChangeNotifier.allowed(context)
                 vm.refreshIfStale()
                 vm.checkForUpdate()
             }
@@ -163,7 +169,6 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
         )
     }
 
-    val context = LocalContext.current
     if (state.askUpdate && !overlay && !state.showBrowser && pendingDelete == null) {
         AlertDialog(
             onDismissRequest = vm::closeUpdate,
@@ -247,6 +252,8 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                         ScheduleList(
                             state = state,
                             now = now,
+                            canNotify = canNotify,
+                            onNotify = vm::setNotify,
                             onRefresh = vm::refresh,
                             onEdit = vm::openEditor,
                             onDelete = { pendingDelete = it },
@@ -335,6 +342,8 @@ private fun AskNotifications(hasAddresses: Boolean) {
 private fun ScheduleList(
     state: UiState,
     now: ZonedDateTime,
+    canNotify: Boolean,
+    onNotify: (String, Boolean) -> Unit,
     onRefresh: () -> Unit,
     onEdit: (String) -> Unit,
     onDelete: (String) -> Unit,
@@ -384,6 +393,8 @@ private fun ScheduleList(
                 ScheduleCard(
                     card = card,
                     now = now,
+                    canNotify = canNotify,
+                    onNotify = { onNotify(card.address.id, it) },
                     onEdit = { onEdit(card.address.id) },
                     onDelete = { onDelete(card.address.id) },
                 )
@@ -411,6 +422,8 @@ private fun StaleWarning(text: String) {
 private fun ScheduleCard(
     card: CardUi,
     now: ZonedDateTime,
+    canNotify: Boolean,
+    onNotify: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -436,12 +449,40 @@ private fun ScheduleCard(
                 !card.error.isNullOrBlank() -> Text(card.error, color = MaterialTheme.colorScheme.error)
                 else -> Text("Завантаження…", color = palette.mute)
             }
-            Row(Modifier.padding(top = 8.dp)) {
+            NotifyCheckbox(card.address.notify, canNotify, onNotify)
+            Row {
                 TextButton(onClick = onEdit) { Text("Змінити") }
                 TextButton(onClick = onDelete) { Text("Видалити") }
             }
         }
     }
+}
+
+@Composable
+private fun NotifyCheckbox(checked: Boolean, canNotify: Boolean, onChange: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange)
+            .padding(vertical = 12.dp),
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Text("Сповіщення про оновлення", modifier = Modifier.padding(start = 12.dp))
+    }
+    if (checked && !canNotify) {
+        TextButton(onClick = { openNotificationSettings(context) }) {
+            Text("Android блокує сповіщення. Дозволити")
+        }
+    }
+}
+
+private fun openNotificationSettings(context: Context) {
+    val settings = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    runCatching { context.startActivity(settings) }
 }
 
 @Composable

@@ -296,12 +296,15 @@ def _init_db(conn: sqlite3.Connection) -> None:
             name TEXT NOT NULL,
             city TEXT NOT NULL,
             street TEXT NOT NULL,
-            house TEXT NOT NULL
+            house TEXT NOT NULL,
+            notify INTEGER NOT NULL DEFAULT 1
         )"""
     )
     cols = {row[1] for row in conn.execute("PRAGMA table_info(filters)")}
     if "user_id" not in cols:
         conn.execute("ALTER TABLE filters ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE")
+    if "notify" not in cols:
+        conn.execute("ALTER TABLE filters ADD COLUMN notify INTEGER NOT NULL DEFAULT 1")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_filters_user ON filters(user_id)")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS dtek_cache (
@@ -479,28 +482,40 @@ def _filter_fields(item: dict) -> tuple[str, str, str, str, str]:
 def list_filters(user_id: str) -> list[dict]:
     with _db() as conn:
         rows = conn.execute(
-            "SELECT id, name, city, street, house FROM filters WHERE user_id = ? ORDER BY rowid",
+            "SELECT id, name, city, street, house, notify FROM filters WHERE user_id = ? ORDER BY rowid",
             (user_id,),
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [_public_filter(row) for row in rows]
+
+
+def _public_filter(row) -> dict:
+    return {**dict(row), "notify": bool(row["notify"])}
 
 
 def save_filter(user_id: str, item: dict) -> dict:
     fid, name, city, street, house = _filter_fields(item)
+    # Сайт і старі версії застосунків не надсилають notify: тоді вибір лишається, яким був.
+    notify = item.get("notify")
+    if notify is not None and not isinstance(notify, bool):
+        raise HTTPException(400, "notify має бути true або false")
     with _db() as conn:
         row = conn.execute("SELECT user_id FROM filters WHERE id = ?", (fid,)).fetchone()
         if row is not None and row["user_id"] != user_id:
             raise HTTPException(404, "Адресу не знайдено")
         conn.execute(
-            """INSERT INTO filters (id, user_id, name, city, street, house)
-               VALUES (?, ?, ?, ?, ?, ?)
+            """INSERT INTO filters (id, user_id, name, city, street, house, notify)
+               VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, 1))
                ON CONFLICT(id) DO UPDATE SET
                  name = excluded.name, city = excluded.city,
-                 street = excluded.street, house = excluded.house
+                 street = excluded.street, house = excluded.house,
+                 notify = COALESCE(?, filters.notify)
                WHERE filters.user_id = excluded.user_id""",
-            (fid, user_id, name, city, street, house),
+            (fid, user_id, name, city, street, house, notify, notify),
         )
-    return {"id": fid, "name": name, "city": city, "street": street, "house": house}
+        saved = conn.execute(
+            "SELECT id, name, city, street, house, notify FROM filters WHERE id = ?", (fid,)
+        ).fetchone()
+    return _public_filter(saved)
 
 
 def delete_filter(user_id: str, fid: str) -> None:

@@ -28,7 +28,8 @@ struct ScheduleView: View {
                     }
                     ForEach(model.cards) { card in
                         CardView(
-                            card: card, now: time.date,
+                            card: card, now: time.date, blocked: model.notificationsBlocked,
+                            onNotify: { model.setNotify(card.id, $0) },
                             onEdit: { model.openEditor(card.address) },
                             onDelete: { toDelete = card.address }
                         )
@@ -86,6 +87,8 @@ struct ScheduleView: View {
 private struct CardView: View {
     var card: ScheduleCard
     var now: Date
+    var blocked: Bool
+    var onNotify: (Bool) -> Void
     var onEdit: () -> Void
     var onDelete: () -> Void
 
@@ -113,6 +116,11 @@ private struct CardView: View {
                 ErrorText(message: error)
             } else {
                 Text("Завантаження…").foregroundStyle(Palette.mute)
+            }
+            Toggle("Сповіщення про оновлення", isOn: Binding { card.address.notify } set: { onNotify($0) })
+                .font(.subheadline)
+            if card.address.notify, blocked, let settings = URL(string: UIApplication.openNotificationSettingsURLString) {
+                Link("iPhone блокує сповіщення. Дозволити", destination: settings).font(.footnote)
             }
         }
         .padding(16)

@@ -9,6 +9,8 @@ data class Address(
     val city: String,
     val street: String,
     val house: String,
+    /** Чи сповіщати про зміни цього графіка. */
+    val notify: Boolean = true,
 )
 
 @Serializable

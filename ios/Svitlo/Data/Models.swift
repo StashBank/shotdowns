@@ -6,9 +6,24 @@ struct Address: Codable, Equatable, Identifiable, Sendable {
     var city: String
     var street: String
     var house: String
+    /// Чи сповіщати про зміни цього графіка.
+    var notify = true
 
     func samePlace(as other: Address) -> Bool {
         city == other.city && street == other.street && house == other.house
+    }
+}
+
+extension Address {
+    /// Без notify приходять адреси, збережені старою версією, і відповіді старого сервера.
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        id = try box.decode(String.self, forKey: .id)
+        name = try box.decode(String.self, forKey: .name)
+        city = try box.decode(String.self, forKey: .city)
+        street = try box.decode(String.self, forKey: .street)
+        house = try box.decode(String.self, forKey: .house)
+        notify = try box.decodeIfPresent(Bool.self, forKey: .notify) ?? true
     }
 }
 
