@@ -154,6 +154,14 @@ final class ScheduleTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Persisted.self, from: Data(#"{"sessionToken":"t"}"#.utf8)).sessionToken, "t")
     }
 
+    func testNotifyIsOnForOldAddressesAndSurvivesEncoding() throws {
+        let old = #"{"id":"a","name":"Дім","city":"м. Вишневе","street":"вул. Південна","house":"5"}"#
+        XCTAssertEqual(try JSONDecoder().decode(Address.self, from: Data(old.utf8)), home)
+        var muted = home
+        muted.notify = false
+        XCTAssertEqual(try JSONDecoder().decode(Address.self, from: JSONEncoder().encode(muted)), muted)
+    }
+
     // MARK: Сервер і версії
 
     func testPushKeepsDtekAnswerAndReadsApiErrors() throws {

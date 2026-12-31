@@ -12,6 +12,7 @@ struct SvitloApp: App {
                 .onAppear(perform: LaunchMode.prepare)
                 .task(id: phase) {
                     guard phase == .active, !offline else { return }
+                    await model.checkNotifications()
                     while !Task.isCancelled {
                         model.refreshIfStale()
                         await model.checkForUpdate()

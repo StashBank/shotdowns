@@ -4,12 +4,22 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import ua.svitlo.app.ui.CardUi
 import ua.svitlo.app.ui.applyRemoteAddresses
 import ua.svitlo.app.ui.guestFiltersToUpload
 
 class AccountSyncTest {
+    @Test
+    fun notifyChoiceIsAlwaysSentAndDefaultsToOn() {
+        val address = Address("a", "Дім", "м. Вишневе", "вул. Південна", "5")
+        assertTrue("\"notify\":true" in apiJson.encodeToString(Address.serializer(), address))
+        assertTrue("\"notify\":false" in apiJson.encodeToString(Address.serializer(), address.copy(notify = false)))
+        val old = """{"id":"a","name":"Дім","city":"м. Вишневе","street":"вул. Південна","house":"5"}"""
+        assertEquals(address, apiJson.decodeFromString(Address.serializer(), old))
+    }
+
     @Test
     fun uploadsOnlyCompleteGuestAddressesMissingOnTheServer() {
         val local = listOf(

@@ -49,6 +49,8 @@ final class ScheduleModel {
     private(set) var housesLoading = false
     /// Версія з GitHub Releases, новіша за встановлену.
     private(set) var newVersion: String?
+    /// Сповіщення вимкнено в налаштуваннях iPhone.
+    private(set) var notificationsBlocked = false
 
     var path: [Route] = []
     var editor = EditorForm()
@@ -70,7 +72,9 @@ final class ScheduleModel {
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
     @ObservationIgnored private var inBackground = false
+    @ObservationIgnored private var notifyEdits = 0
     @ObservationIgnored private var houseTask: Task<Void, Never>?
+    @ObservationIgnored private var notifyTask: Task<Void, Never>?
     @ObservationIgnored private let store: Store
     @ObservationIgnored private let api: SvitloApi
     @ObservationIgnored private let network = NWPathMonitor()
@@ -131,6 +135,10 @@ final class ScheduleModel {
         } catch {}
     }
 
+    func checkNotifications() async {
+        notificationsBlocked = await Notifications.blocked()
+    }
+
     func retry() {
         client.invalidate()
         refresh()
@@ -151,7 +159,10 @@ final class ScheduleModel {
             guard gen == generation else { return }
             if done == nil { fail(cards.filter(\.loading).map(\.id), "ДТЕК не відповів вчасно") }
             endRefresh()
-            if !cards.isEmpty { await Notifications.requestPermission() }
+            if !cards.isEmpty {
+                await Notifications.requestPermission()
+                await checkNotifications()
+            }
         }
     }
 
@@ -301,6 +312,7 @@ final class ScheduleModel {
         for old in before {
             guard let schedule = old.schedule,
                   let card = cards.first(where: { $0.id == old.id }), card.address.samePlace(as: old.address),
+                  card.address.notify,
                   let fresh = card.schedule,
                   let text = scheduleChange(from: schedule, to: fresh, now: .now) else { continue }
             await Notifications.show(card.address, text)
@@ -379,7 +391,8 @@ final class ScheduleModel {
         let address = Address(
             id: editor.id ?? UUID().uuidString.lowercased(),
             name: String(editor.name.trimmed.prefix(40)),
-            city: editor.city.trimmed, street: editor.street.trimmed, house: editor.house.trimmed
+            city: editor.city.trimmed, street: editor.street.trimmed, house: editor.house.trimmed,
+            notify: cards.first { $0.id == editor.id }?.address.notify ?? true
         )
         guard ![address.name, address.city, address.street, address.house].contains("") else {
             editor.error = "Заповніть назву, населений пункт, вулицю і будинок"
@@ -407,6 +420,34 @@ final class ScheduleModel {
             } catch {
                 dropSessionIfNeeded(error)
                 editor.error = error.localizedDescription
+            }
+        }
+    }
+
+    /// Перемикач «Сповіщення про оновлення». Для акаунта вибір зберігає сервер.
+    func setNotify(_ id: String, _ notify: Bool) {
+        guard var address = cards.first(where: { $0.id == id })?.address, address.notify != notify else { return }
+        address.notify = notify
+        notifyEdits += 1
+        let edit = notifyEdits
+        update(id) { $0.address.notify = notify }
+        save()
+        guard !token.isEmpty else { return }
+        let previous = notifyTask
+        let session = token
+        notifyTask = Task {
+            // По черзі, щоб на сервері лишився останній вибір.
+            await previous?.value
+            do {
+                _ = try await api.saveFilter(token: session, address: address)
+            } catch {
+                guard session == token else { return }
+                if edit == notifyEdits {
+                    update(id) { $0.address.notify = !notify }
+                    save()
+                }
+                dropSessionIfNeeded(error)
+                banner = "Вибір сповіщень не збережено. \(error.localizedDescription)"
             }
         }
     }
@@ -507,7 +548,9 @@ final class ScheduleModel {
 
     private func syncAccount() async -> String? {
         guard !token.isEmpty else { return nil }
+        await notifyTask?.value
         let session = token
+        let edits = notifyEdits
         do {
             var remote = try await api.listFilters(token: session)
             var left: [Address] = []
@@ -522,6 +565,8 @@ final class ScheduleModel {
             }
             // Поки тривав запит, людина могла вийти з акаунта.
             guard !Task.isCancelled, session == token else { return nil }
+            // Щойно змінений вибір сповіщень новіший за отриманий список.
+            guard edits == notifyEdits else { return nil }
             guestAddresses = left
             cards = applyRemote(cards, remote, cache)
             save()
