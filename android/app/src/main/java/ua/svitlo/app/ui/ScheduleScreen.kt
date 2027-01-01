@@ -1,10 +1,17 @@
 package ua.svitlo.app.ui
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,6 +41,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -50,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -60,11 +70,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.TileMode
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -75,11 +89,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import java.time.Instant
 import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
+import ua.svitlo.app.background.ChangeNotifier
+import ua.svitlo.app.data.APK_URL
 import ua.svitlo.app.data.DaySchedule
 import ua.svitlo.app.data.Schedule
 import ua.svitlo.app.dtek.KYIV
@@ -97,26 +112,37 @@ import ua.svitlo.app.dtek.statusOf
 @Composable
 fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val webView by vm.webView.collectAsStateWithLifecycle()
     val now by produceState(initialValue = ZonedDateTime.now(KYIV)) {
         while (true) {
             value = ZonedDateTime.now(KYIV)
             delay(30_000)
         }
     }
+    val context = LocalContext.current
+    var canNotify by remember { mutableStateOf(ChangeNotifier.allowed(context)) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) vm.refresh()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canNotify = ChangeNotifier.allowed(context)
+                vm.refreshIfStale()
+                vm.checkForUpdate()
+            }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(5 * 60 * 1000)
-            vm.refresh()
+    LaunchedEffect(lifecycle) {
+        // Згорнутий застосунок оновлює RefreshWorker.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(5 * 60 * 1000)
+                vm.refreshIfStale()
+            }
         }
     }
+    AskNotifications(hasAddresses = state.cards.isNotEmpty())
     val overlay = state.editor != null || state.auth != null || state.cabinet != null
     BackHandler(enabled = overlay) {
         when {
@@ -139,6 +165,23 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) { Text("Скасувати") }
+            },
+        )
+    }
+
+    if (state.askUpdate && !overlay && !state.showBrowser && pendingDelete == null) {
+        AlertDialog(
+            onDismissRequest = vm::closeUpdate,
+            title = { Text("Є нова версія ${state.newVersion}") },
+            text = { Text("У вас встановлено версію ${state.appVersion}. Завантажте APK і відкрийте його, щоб оновити застосунок.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.closeUpdate()
+                    openApk(context)
+                }) { Text("Завантажити") }
+            },
+            dismissButton = {
+                TextButton(onClick = vm::closeUpdate) { Text("Пізніше") }
             },
         )
     }
@@ -209,47 +252,54 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
                         ScheduleList(
                             state = state,
                             now = now,
+                            canNotify = canNotify,
+                            onNotify = vm::setNotify,
                             onRefresh = vm::refresh,
                             onEdit = vm::openEditor,
                             onDelete = { pendingDelete = it },
                         )
                         if (!state.showBrowser) {
-                            UpdateLink(Modifier.align(Alignment.BottomCenter))
+                            UpdateLink(state.appVersion, state.newVersion, Modifier.align(Alignment.BottomCenter))
                         }
                     }
                 }
             }
-            AndroidView(
-                factory = {
-                    val web = vm.webView
-                    (web.parent as? ViewGroup)?.removeView(web)
-                    web.post { vm.markAttached() }
-                    web
-                },
-                update = { web ->
-                    vm.markAttached()
-                    val show = state.showBrowser
-                    web.isFocusable = show
-                    web.isFocusableInTouchMode = show
-                    web.importantForAccessibility = if (show) {
-                        View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            // Після збою WebView створюється заново, тож і в екран його треба вставити заново.
+            key(webView) {
+                AndroidView(
+                    factory = {
+                        val web = webView
+                        (web.parent as? ViewGroup)?.removeView(web)
+                        web.post { vm.markAttached(web) }
+                        web
+                    },
+                    update = { web ->
+                        vm.markAttached(web)
+                        val show = state.showBrowser
+                        web.isFocusable = show
+                        web.isFocusableInTouchMode = show
+                        web.importantForAccessibility = if (show) {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                        } else {
+                            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                        }
+                    },
+                    modifier = if (state.showBrowser) {
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(300.dp)
                     } else {
-                        View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                    }
-                },
-                modifier = if (state.showBrowser) {
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(300.dp)
-                } else {
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(640.dp)
-                        .offset(y = 4000.dp)
-                },
-            )
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(640.dp)
+                            .offset(y = 4000.dp)
+                            // Самого зсуву замало: WebView малює повз обрізання Compose і заливає білим увесь екран.
+                            .drawWithContent {}
+                    },
+                )
+            }
             if (state.showBrowser) {
                 Surface(
                     modifier = Modifier
@@ -272,17 +322,35 @@ fun ScheduleScreen(vm: ScheduleViewModel = viewModel()) {
     }
 }
 
+/** Питаємо один раз, коли вже є адреса, про яку сповіщати. Далі це вмикають у налаштуваннях Android. */
+@Composable
+private fun AskNotifications(hasAddresses: Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(hasAddresses) {
+        if (!hasAddresses || ChangeNotifier.allowed(context)) return@LaunchedEffect
+        val prefs = context.getSharedPreferences("notifications", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("asked", false)) return@LaunchedEffect
+        prefs.edit().putBoolean("asked", true).apply()
+        launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ScheduleList(
     state: UiState,
     now: ZonedDateTime,
+    canNotify: Boolean,
+    onNotify: (String, Boolean) -> Unit,
     onRefresh: () -> Unit,
     onEdit: (String) -> Unit,
     onDelete: (String) -> Unit,
 ) {
     val palette = LocalSchedulePalette.current
-    val footer = footerText(state)
+    val warning = staleWarning(state.cards, state.offline, now.toLocalDate())
+    val footer = footerText(state, now, warned = warning != null)
     PullToRefreshBox(
         isRefreshing = state.refreshing,
         onRefresh = onRefresh,
@@ -301,12 +369,15 @@ private fun ScheduleList(
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (warning != null) {
+                item { StaleWarning(warning) }
+            }
             if (footer != null) {
                 item {
                     Text(footer, color = palette.mute, fontSize = 13.sp)
                 }
             }
-            if (state.cards.isEmpty()) {
+            if (state.loaded && state.cards.isEmpty()) {
                 item {
                     Text(
                         "Додайте адресу, і графік буде тут одним дотиком.",
@@ -322,6 +393,8 @@ private fun ScheduleList(
                 ScheduleCard(
                     card = card,
                     now = now,
+                    canNotify = canNotify,
+                    onNotify = { onNotify(card.address.id, it) },
                     onEdit = { onEdit(card.address.id) },
                     onDelete = { onDelete(card.address.id) },
                 )
@@ -331,9 +404,26 @@ private fun ScheduleList(
 }
 
 @Composable
+private fun StaleWarning(text: String) {
+    Text(
+        text,
+        color = MaterialTheme.colorScheme.onSurface,
+        fontSize = 15.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { liveRegion = LiveRegionMode.Polite }
+            .border(2.dp, LocalSchedulePalette.current.now, RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(10.dp))
+            .padding(12.dp),
+    )
+}
+
+@Composable
 private fun ScheduleCard(
     card: CardUi,
     now: ZonedDateTime,
+    canNotify: Boolean,
+    onNotify: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -359,12 +449,40 @@ private fun ScheduleCard(
                 !card.error.isNullOrBlank() -> Text(card.error, color = MaterialTheme.colorScheme.error)
                 else -> Text("Завантаження…", color = palette.mute)
             }
-            Row(Modifier.padding(top = 8.dp)) {
+            NotifyCheckbox(card.address.notify, canNotify, onNotify)
+            Row {
                 TextButton(onClick = onEdit) { Text("Змінити") }
                 TextButton(onClick = onDelete) { Text("Видалити") }
             }
         }
     }
+}
+
+@Composable
+private fun NotifyCheckbox(checked: Boolean, canNotify: Boolean, onChange: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange)
+            .padding(vertical = 12.dp),
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Text("Сповіщення про оновлення", modifier = Modifier.padding(start = 12.dp))
+    }
+    if (checked && !canNotify) {
+        TextButton(onClick = { openNotificationSettings(context) }) {
+            Text("Android блокує сповіщення. Дозволити")
+        }
+    }
+}
+
+private fun openNotificationSettings(context: Context) {
+    val settings = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+    runCatching { context.startActivity(settings) }
 }
 
 @Composable
@@ -488,15 +606,27 @@ private fun Modifier.powerFill(power: Power): Modifier {
     }
 }
 
-private const val UPDATE_URL =
-    "https://drive.google.com/file/d/1jjmd4-cvmAk5Fp22Z5Mi1f0dHrCXwA0H/view?usp=drive_link"
+private fun openApk(context: Context) {
+    val view = Intent(Intent.ACTION_VIEW, Uri.parse(APK_URL)).addCategory(Intent.CATEGORY_BROWSABLE)
+    // Застосунок GitHub перехоплює посилання на github.com і не завантажує файл, тож просимо саме браузер.
+    val browser = Intent(view).apply {
+        selector = Intent(Intent.ACTION_VIEW, Uri.fromParts("https", "", null)).addCategory(Intent.CATEGORY_BROWSABLE)
+    }
+    runCatching { context.startActivity(browser) }
+        .recoverCatching { context.startActivity(view) }
+        .onFailure { Toast.makeText(context, "Не вдалося відкрити браузер", Toast.LENGTH_LONG).show() }
+}
 
 @Composable
-private fun UpdateLink(modifier: Modifier = Modifier) {
+private fun UpdateLink(version: String?, newVersion: String?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val palette = LocalSchedulePalette.current
     Text(
-        "Оновити застосунок",
+        when {
+            newVersion != null -> "Завантажити нову версію $newVersion"
+            version != null -> "Оновити застосунок (версія $version)"
+            else -> "Оновити застосунок"
+        },
         color = palette.mute,
         fontSize = 13.sp,
         textDecoration = TextDecoration.Underline,
@@ -504,20 +634,20 @@ private fun UpdateLink(modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
-            .clickable(role = Role.Button) {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(UPDATE_URL))
-                runCatching { context.startActivity(intent) }
-            }
+            .clickable(role = Role.Button) { openApk(context) }
             .padding(vertical = 12.dp),
     )
 }
 
-private fun footerText(state: UiState): String? {
+private fun footerText(state: UiState, now: ZonedDateTime, warned: Boolean): String? {
     if (state.cards.isEmpty() && state.banner == null) return null
-    val time = if (state.refreshedAt > 0) {
-        "Оновлено " + DateTimeFormatter.ofPattern("HH:mm").withZone(KYIV).format(Instant.ofEpochMilli(state.refreshedAt))
-    } else {
-        null
+    val savedAt = oldestSavedAt(state.cards)
+    val at = savedTime(savedAt, now.toLocalDate())
+    val time = when {
+        savedAt == 0L -> null
+        state.updating -> "Збережений графік, $at. Оновлюю…"
+        warned -> null
+        else -> "Оновлено $at"
     }
     return listOfNotNull(state.banner, time).joinToString(" ").ifBlank { null }
 }

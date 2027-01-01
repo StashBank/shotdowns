@@ -1,0 +1,57 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "dtek-outages/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SITE: svitlo-vyshneve.duckdns.org
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Update the server
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::warning::Сервер не оновлено: немає секрету DEPLOY_SSH_KEY. Запустіть dtek-outages/deploy/enable-autodeploy.sh."
+            exit 0
+          fi
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key"
+          serves_main() {
+            git fetch -q --depth=1 origin main
+            [ "$(curl -fsS -m 30 "https://$SITE/api/health" | jq -r .version)" = \
+              "$(git show FETCH_HEAD:dtek-outages/main.py | sha256sum | cut -d' ' -f1)" ] || return 1
+            for f in index.html sw.js; do
+              curl -fsS -m 30 "https://$SITE/$f" | cmp - <(git show "FETCH_HEAD:dtek-outages/static/$f") || return 1
+            done
+          }
+          # Right after a merge GitHub can still hand the server the previous main.
+          for attempt in 1 2 3 4 5; do
+            ssh -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=30 \
+              -o StrictHostKeyChecking=accept-new "svitlo-deploy@$SITE" </dev/null
+            if serves_main; then
+              echo "На сервері працює поточний main."
+              exit 0
+            fi
+            echo "На сервері ще не поточний main, спроба $attempt."
+            sleep 60
+          done
+          echo "::error::На сервері працює не той код, що в main."
+          exit 1

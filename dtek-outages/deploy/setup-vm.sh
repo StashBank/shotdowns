@@ -43,10 +43,8 @@ sudo -u "$APP_USER" "$APP_DIR/.venv/bin/playwright" install chromium
 "$APP_DIR/.venv/bin/playwright" install-deps chromium
 
 if [[ ! -f /etc/svitlo.env ]]; then
-  token="$(python3 -c 'import secrets; print(secrets.token_urlsafe(18))')"
   umask 077
   cat > /etc/svitlo.env <<EOF
-APP_TOKEN=${token}
 PUSH_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
 HEADLESS=1
 CACHE_TTL=600
@@ -55,7 +53,6 @@ CHROMIUM_DISABLE_DEV_SHM=1
 DB_PATH=${APP_DIR}/data/filters.db
 EOF
   echo "Created /etc/svitlo.env"
-  echo "APP_TOKEN=${token}"
 else
   echo "Kept existing /etc/svitlo.env"
 fi
@@ -76,4 +73,3 @@ nginx -t
 systemctl reload nginx
 
 echo "Service: systemctl status svitlo"
-echo "Access code: sudo grep APP_TOKEN /etc/svitlo.env"

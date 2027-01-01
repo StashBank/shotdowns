@@ -25,6 +25,14 @@ button{font:inherit;border:1px solid var(--line);background:var(--card);color:va
 a.nick{align-self:center;font-weight:600;font-size:.95rem;color:inherit;text-decoration:none}
 a.nick:empty{display:none}
 a.nick:hover,a.nick:focus-visible{text-decoration:underline}
+.apps{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:24px}
+.app{display:flex;align-items:center;gap:10px;min-width:200px;padding:8px 16px 8px 12px;border-radius:10px;background:#000;border:1px solid #a6a6a6;color:#fff;text-decoration:none;line-height:1.2}
+.app svg{width:30px;height:30px;flex:none}
+.app small{display:block;font-size:.75rem}
+.app b{display:block;font-size:1.15rem;font-weight:600}
+a.app:hover{background:#262626}
+a.app:focus-visible{outline:3px solid var(--now);outline-offset:2px}
+.legal{text-align:center;color:var(--mute);font-size:.68rem;margin:10px 0 0}
 button.primary{background:var(--off);color:#fff;border-color:var(--off)}
 button:focus-visible,input:focus-visible{outline:3px solid var(--now);outline-offset:2px}
 .card{background:var(--card);border-radius:14px;padding:16px;margin-bottom:12px;border:1px solid var(--line)}
@@ -45,6 +53,9 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--now);outline-of
 .hour span{display:block;text-align:center;font-size:.68rem;line-height:1.25;color:var(--mute);font-variant-numeric:tabular-nums}
 .hour.now .bar{box-shadow:inset 0 0 0 2px var(--now)}
 .hour.now span{color:var(--ink);font-weight:700}
+.note.old{color:var(--ink);border-left:3px solid var(--now);padding-left:8px}
+.warn{border-left:4px solid var(--now);border-radius:8px;background:var(--card);padding:10px 12px;margin:0 0 12px}
+.warn:empty{display:none}
 .line{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 .line:first-child{margin-top:0;padding-top:0;border-top:0}
 .line-name{font-weight:700;margin:0 0 2px}
@@ -61,8 +72,22 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 <body>
 <main>
   <header><h1>Світло</h1><div class="row" style="margin:0"><a id="nick" class="nick" href="/account.html"></a><button id="account" type="button">Увійти</button><button id="refresh" type="button">Оновити</button><button id="add" class="primary" type="button">Додати адресу</button></div></header>
+  <p id="warn" class="warn" role="status"></p>
   <div id="list"></div>
   <p class="note" id="stamp"></p>
+  <!-- Офіційні бейджі Google Play та App Store дозволені лише для застосунків, які є в магазинах,
+       а цей роздається через GitHub Releases, тому кнопки власні. -->
+  <div class="apps">
+    <a class="app" href="/api/apk">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#34a853" d="M2 18a10 10 0 0 1 20 0z"/><path stroke="#34a853" stroke-width="1.4" stroke-linecap="round" d="M7.6 10 5.4 6.2M16.4 10l2.2-3.8"/><circle cx="7.6" cy="14" r="1.1"/><circle cx="16.4" cy="14" r="1.1"/></svg>
+      <span><small>Завантажити APK для</small><b>Android™</b></span>
+    </a>
+    <a class="app" href="https://github.com/StashBank/shotdowns/releases/tag/ios-latest">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10.5 19h3"/></svg>
+      <span><small>Як встановити на</small><b>iPhone</b></span>
+    </a>
+  </div>
+  <p class="legal" lang="en">Android is a trademark of Google LLC. The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the <a href="https://creativecommons.org/licenses/by/3.0/" style="color:inherit">Creative Commons</a> 3.0 Attribution License.</p>
 </main>
 
 <dialog id="dlg">
@@ -80,12 +105,16 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
 
 <script>
 const LS = "dtek.filters";
-const APP_TOKEN_KEY = "dtek.token";
 const SESSION_KEY = "dtek.session";
 const USER_KEY = "dtek.user";
 let filters = [];
-const results = {};            // id -> {data} | {error}
+const results = {};            // id -> {data, savedAt, place, stale} | {error}
+const CACHE_KEY = "dtek.schedules";
+const CACHE_TTL = 30 * 60 * 1000;
+const REQUEST_TIMEOUT = 45000;
+const OLD_AFTER = 3 * 60 * 60 * 1000;   // після цього попереджаємо, що сервер давно не отримував графік
 let editId = null;
+let disconnected = false;     // останній запит не дійшов до сервера
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const uuid = () => "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
@@ -119,30 +148,66 @@ function renderAccount() {
   $("#account").textContent = u ? "Вийти" : "Увійти";
 }
 
+const placeOf = f => JSON.stringify([f.city, f.street, f.house]);
+function readSchedules() {
+  try { return JSON.parse(localStorage.getItem(CACHE_KEY) || "{}") || {}; }
+  catch { return {}; }
+}
+function saveSchedule(f, data, savedAt) {
+  const all = readSchedules();
+  all[placeOf(f)] = {data, savedAt};
+  const recent = Object.entries(all).sort((a, b) => b[1].savedAt - a[1].savedAt).slice(0, 20);
+  try { localStorage.setItem(CACHE_KEY, JSON.stringify(Object.fromEntries(recent))); } catch {}
+}
+function restoreSchedules() {
+  const saved = readSchedules();
+  for (const f of filters) {
+    const place = placeOf(f), hit = saved[place];
+    if (results[f.id]?.place !== place) delete results[f.id];
+    if (!results[f.id] && hit?.data) results[f.id] = {data: hit.data, savedAt: hit.savedAt, place};
+  }
+}
+function needsRefresh(f) {
+  const r = results[f.id];
+  if (!r?.data || r.stale) return true;
+  const age = Date.now() - r.savedAt;
+  return !(age >= 0 && age < CACHE_TTL);
+}
+function kyivNow() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Kiev", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(new Date()).map(x => [x.type, x.value]));
+  return {date: `${p.year}-${p.month}-${p.day}`, minute: Number(p.hour) * 60 + Number(p.minute)};
+}
+
 async function api(path, params = {}, opts = {}) {
   const headers = new Headers(opts.headers || {});
-  const appToken = localStorage.getItem(APP_TOKEN_KEY);
-  if (appToken) headers.set("X-App-Token", appToken);
   const session = localStorage.getItem(SESSION_KEY);
   if (session) headers.set("Authorization", "Bearer " + session);
   if (opts.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   const qs = Object.keys(params).length ? "?" + new URLSearchParams(params) : "";
-  const r = await fetch(`/api/${path}${qs}`, {method: opts.method || "GET", headers, body: opts.body});
-  const text = await r.text();
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT);
+  let r, text;
+  try {
+    r = await fetch(`/api/${path}${qs}`, {method: opts.method || "GET", headers, body: opts.body, signal: abort.signal, cache: "no-store"});
+    text = await r.text();
+    disconnected = r.headers.get("X-Svitlo-Cached") === "1";
+  } catch (e) {
+    disconnected = true;
+    throw new Error(abort.signal.aborted ? "Сервер не відповів вчасно" : "Немає з’єднання з інтернетом");
+  } finally {
+    clearTimeout(timer);
+  }
   let j = null;
   if (text) { try { j = JSON.parse(text); } catch { j = null; } }
-  if (r.status === 401 && !opts._retried && (j?.code === "app" || j?.detail === "Немає доступу")) {
-    const entered = prompt("Код доступу");
-    if (!entered) throw new Error("Немає доступу");
-    localStorage.setItem(APP_TOKEN_KEY, entered.trim());
-    return api(path, params, {...opts, _retried: true});
-  }
   if (r.status === 401 && j?.code === "auth") {
     clearSession();
     renderAccount();
   }
   if (!r.ok) throw new Error((j && typeof j.detail === "string" && j.detail) || `Помилка ${r.status}`);
-  if (j && typeof j === "object" && !Array.isArray(j) && r.headers.get("X-Svitlo-Cached") === "1") j._cached = true;
+  if (j && typeof j === "object" && !Array.isArray(j) && r.headers.get("X-Svitlo-Cached") === "1") j._cached = Date.parse(r.headers.get("Date")) || Date.now();
   return j;
 }
 
@@ -206,8 +271,18 @@ function timeline(day, nowMin) {
   return `<div class="hours" role="list">${items}</div>`;
 }
 
+function receivedNote(at) {
+  if (!at) return "";
+  const d = new Date(at), today = d.toDateString() === new Date().toDateString();
+  const time = d.toLocaleString("uk-UA", {...(today ? {} : {day: "2-digit", month: "2-digit"}), hour: "2-digit", minute: "2-digit"});
+  return Date.now() - at > OLD_AFTER
+    ? `<p class="note old">Графік міг змінитися: сервер востаннє отримав його ${today ? "о " : ""}${esc(time)}.</p>`
+    : `<p class="note">Сервер отримав графік ${today ? "о " : ""}${esc(time)}.</p>`;
+}
+
 function render() {
-  const el = $("#list");
+  const el = $("#list"), now = kyivNow();
+  renderWarning();
   if (!filters.length) { el.innerHTML = `<div class="empty">Додайте адресу, і графік буде тут одним дотиком.</div>`; return; }
   el.innerHTML = filters.map(f => {
     const r = results[f.id];
@@ -216,15 +291,15 @@ function render() {
     if (r?.data) {
       const d = r.data, info = d.info || {}, lines = linesOf(d);
       const block = line => {
-        const st = status({days: line.days || [], now: d.now});
-        const days = (line.days || []).filter(x => x.date >= d.now.date).slice(0, 2);
+        const st = status({days: line.days || [], now});
+        const days = (line.days || []).filter(x => x.date >= now.date).slice(0, 2);
         return `<div class="line">${lines.length > 1 ? `<div class="line-name">${esc(line.name || "Лінія")}</div>` : ""}<div class="status ${st.cls}">${esc(st.text)}</div>` +
-          days.map((x, k) => `<div class="day">${k ? "Завтра" : "Сьогодні"}, ${x.date.slice(8)}.${x.date.slice(5,7)}</div>${timeline(x, x.date === d.now.date ? d.now.minute : null)}`).join("") +
+          days.map((x, k) => `<div class="day">${k ? "Завтра" : "Сьогодні"}, ${x.date.slice(8)}.${x.date.slice(5,7)}</div>${timeline(x, x.date === now.date ? now.minute : null)}`).join("") +
           `</div>`;
       };
       body = (info.start_date ? `<p class="note">${esc(info.sub_type || info.type || "Відключення")}: ${esc(info.start_date)} – ${esc(info.end_date || "")}</p>` : "") +
         lines.map(block).join("") +
-        `<p class="note">${lines.length > 1 ? "" : esc(lines[0].name || "Графік")}${d.updated ? (lines.length > 1 ? "Оновлено " : ", оновлено ") + esc(d.updated) : ""}</p>`;
+        `<p class="note">${lines.length > 1 ? "" : esc(lines[0].name || "Графік")}${d.updated ? (lines.length > 1 ? "Оновлено " : ", оновлено ") + esc(d.updated) : ""}</p>` + receivedNote(d.received);
     }
     return `<section class="card"><h2>${esc(f.name)}</h2><div class="addr">${esc(f.city)}, ${esc(f.street)}, ${esc(f.house)}</div>${body}
       <div class="row"><button data-edit="${f.id}">Змінити</button><button data-del="${f.id}">Видалити</button></div></section>`;
@@ -232,31 +307,87 @@ function render() {
 }
 
 async function load(f) {
+  const place = placeOf(f);
   try {
     const data = await api("lookup", {city:f.city, street:f.street, house:f.house});
-    const cached = !!data._cached;
+    const old = results[f.id], copyAt = data._cached;
     delete data._cached;
-    results[f.id] = {data, cached};
-  } catch (e) { results[f.id] = {error: e.message}; }
+    if (copyAt && old?.data && old.place === place) old.stale = true;
+    else {
+      const savedAt = copyAt || Date.now();
+      results[f.id] = {data, savedAt, place, stale: !!copyAt};
+      saveSchedule(f, data, savedAt);
+    }
+  } catch (e) {
+    const old = results[f.id];
+    results[f.id] = old?.data && old.place === place ? {...old, stale: true} : {error: e.message, place};
+  }
   render();
 }
-async function loadAll() {
-  let filtersNote = "";
-  try { await loadFilters(); }
-  catch (e) {
-    filtersNote = e.message;
-    if (!currentUser()) filters = readLocal();
+function savedTime(shown) {
+  const at = new Date(Math.min(...shown.map(r => r.savedAt)));
+  const today = at.toDateString() === new Date().toDateString();
+  return at.toLocaleString("uk-UA", {...(today ? {} : {day: "2-digit", month: "2-digit"}), hour: "2-digit", minute: "2-digit"});
+}
+function warning() {
+  const offline = !navigator.onLine || disconnected;
+  const kept = filters.map(f => results[f.id]).filter(r => r?.data && (offline || r.stale));
+  if (!kept.length) return "";
+  return `${offline ? "Немає з’єднання" : "Не вдалося оновити графік"}. Показано останнє збережене оновлення, ${savedTime(kept)}. Дані можуть бути неактуальні.`;
+}
+function renderWarning() {
+  const text = warning();
+  if ($("#warn").textContent !== text) $("#warn").textContent = text;
+}
+function stamp(note, updating) {
+  renderWarning();
+  const shown = filters.map(f => results[f.id]).filter(r => r?.data);
+  const warned = !!warning();
+  const parts = note && !(warned && disconnected) ? [note + "."] : [];
+  if (shown.length) {
+    const time = savedTime(shown);
+    if (updating) parts.push(`Збережений графік, ${time}. Оновлюю…`);
+    else if (!warned) parts.push("Оновлено " + time);
   }
-  renderAccount();
-  render();
-  if (!filters.length) {
-    if (filtersNote) $("#stamp").textContent = filtersNote;
-    return;
+  $("#stamp").textContent = parts.join(" ");
+}
+let running = 0, generation = 0;
+// Спершу показуємо збережене. force: кнопка «Оновити», тягне все незалежно від віку.
+async function loadAll(force = false) {
+  if (running && !force) return;
+  const run = ++generation;
+  running = run;
+  try {
+    const tried = new Set();
+    const fetchDue = async all => {
+      const due = filters.filter(f => !tried.has(placeOf(f)) && (all || needsRefresh(f)));
+      due.forEach(f => tried.add(placeOf(f)));
+      if (!due.length) return;
+      stamp("", true);
+      await Promise.all(due.map(load));
+    };
+    filters = readLocal();
+    restoreSchedules();
+    renderAccount();
+    render();
+    stamp("", false);
+    let note = "";
+    const sync = loadFilters().catch(e => {
+      note = e.message;
+      if (!currentUser()) filters = readLocal();
+    });
+    await Promise.all([fetchDue(force || disconnected), sync]);
+    if (run !== generation) return;
+    restoreSchedules();
+    renderAccount();
+    render();
+    await fetchDue(false);
+    // Усе свіже і запитів не було: перевіряємо, чи сервер узагалі доступний.
+    if (!tried.size && !currentUser()) await api("health").catch(() => {});
+    if (run === generation) stamp(note, false);
+  } finally {
+    if (running === run) running = 0;
   }
-  await Promise.all(filters.map(load));
-  const cached = filters.some(f => results[f.id]?.cached);
-  const time = (cached ? "Немає мережі, показано збережений графік. " : "") + "Оновлено " + new Date().toLocaleTimeString("uk-UA", {hour:"2-digit", minute:"2-digit"});
-  $("#stamp").textContent = filtersNote ? `${filtersNote}. ${time}` : time;
 }
 
 // ---- форма ----
@@ -280,7 +411,7 @@ $("#fStreet").addEventListener("change", () => suggest("house"));
 $("#fHouse").addEventListener("focus", () => suggest("house"));
 $("#add").onclick = () => openForm();
 $("#cancel").onclick = () => $("#dlg").close();
-$("#refresh").onclick = loadAll;
+$("#refresh").onclick = () => loadAll(true);
 $("#account").onclick = async () => {
   if (!currentUser()) { location.href = "/login.html"; return; }
   if (!confirm("Вийти з акаунта?")) return;
@@ -288,7 +419,7 @@ $("#account").onclick = async () => {
   clearSession();
   for (const k of Object.keys(results)) delete results[k];
   renderAccount();
-  await loadAll();
+  await loadAll(true);
 };
 $("#form").addEventListener("submit", async () => {
   const f = {id: editId || uuid(), name:$("#fName").value.trim(), city:$("#fCity").value.trim(), street:$("#fStreet").value.trim(), house:$("#fHouse").value.trim()};
@@ -297,8 +428,9 @@ $("#form").addEventListener("submit", async () => {
     const i = filters.findIndex(x => x.id === saved.id);
     i < 0 ? filters.push(saved) : (filters[i] = saved);
     writeLocal(filters);
+    restoreSchedules();
     render();
-    load(saved);
+    load(saved).then(() => stamp("", false));
   } catch (err) {
     $("#fErr").textContent = err.message;
     $("#dlg").showModal();
@@ -319,7 +451,10 @@ $("#list").addEventListener("click", async e => {
 });
 
 renderAccount();
-loadAll(); setInterval(loadAll, 5 * 60 * 1000);
+loadAll(); setInterval(() => loadAll(), 5 * 60 * 1000);
+setInterval(render, 60 * 1000);
+addEventListener("offline", () => stamp("", false));
+addEventListener("online", () => loadAll(true));
 document.addEventListener("visibilitychange", () => { if (!document.hidden) loadAll(); });
 
 if ("serviceWorker" in navigator) {

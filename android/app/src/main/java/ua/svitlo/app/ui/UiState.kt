@@ -28,8 +28,6 @@ data class AuthUi(
     val loginPassword: String = "",
     val registerNick: String = "",
     val registerPassword: String = "",
-    val appToken: String = "",
-    val askAppToken: Boolean = false,
     val loginError: String? = null,
     val registerError: String? = null,
     val busy: Boolean = false,
@@ -47,10 +45,14 @@ data class CabinetUi(
 
 data class UiState(
     val cards: List<CardUi> = emptyList(),
+    val loaded: Boolean = false,
+    /** Лоудер після натискання «Оновити» або потягування. */
     val refreshing: Boolean = false,
+    /** Іде будь-яке оновлення, зокрема тихе у фоні. */
+    val updating: Boolean = false,
     val showBrowser: Boolean = false,
     val banner: String? = null,
-    val refreshedAt: Long = 0,
+    val offline: Boolean = false,
     val editor: EditorUi? = null,
     val streets: Map<String, List<String>> = emptyMap(),
     val streetsSavedAt: Long = 0,
@@ -60,4 +62,8 @@ data class UiState(
     val guestAddresses: List<Address> = emptyList(),
     val auth: AuthUi? = null,
     val cabinet: CabinetUi? = null,
+    val appVersion: String? = null,
+    /** Версія з GitHub Releases, новіша за встановлену. */
+    val newVersion: String? = null,
+    val askUpdate: Boolean = false,
 )

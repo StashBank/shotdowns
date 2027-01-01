@@ -7,7 +7,9 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 
 internal const val SVITLO_API = "https://svitlo-vyshneve.duckdns.org"
 
@@ -24,38 +26,56 @@ internal fun readApiError(status: Int, body: String): ApiException {
     return ApiException(status, detail ?: "Помилка $status", code)
 }
 
+internal fun scheduleBody(city: String, street: String, payload: JsonObject): String =
+    buildJsonObject {
+        put("city", city.trim())
+        put("street", street.trim())
+        put("payload", payload)
+    }.toString()
+
+// encodeDefaults: без notify у запиті сервер лишив би попередній вибір.
+internal val apiJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+}
+
 class SvitloApi(private val base: String = SVITLO_API) {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = apiJson
 
-    fun login(nickname: String, password: String, appToken: String): AuthResponse =
-        post("login", credentials(nickname, password), "", appToken, AuthResponse.serializer())
+    fun login(nickname: String, password: String): AuthResponse =
+        post("login", credentials(nickname, password), "", AuthResponse.serializer())
 
-    fun register(nickname: String, password: String, appToken: String): AuthResponse =
-        post("register", credentials(nickname, password), "", appToken, AuthResponse.serializer())
+    fun register(nickname: String, password: String): AuthResponse =
+        post("register", credentials(nickname, password), "", AuthResponse.serializer())
 
-    fun logout(token: String, appToken: String) {
-        call("POST", "logout", null, token, appToken)
+    fun logout(token: String) {
+        call("POST", "logout", null, token)
     }
 
-    fun changePassword(token: String, appToken: String, current: String, newPassword: String) {
+    fun changePassword(token: String, current: String, newPassword: String) {
         val body = json.encodeToString(PasswordChange.serializer(), PasswordChange(current, newPassword))
-        call("POST", "password", body, token, appToken)
+        call("POST", "password", body, token)
     }
 
-    fun listFilters(token: String, appToken: String): List<Address> {
-        val text = call("GET", "filters", null, token, appToken)
+    fun listFilters(token: String): List<Address> {
+        val text = call("GET", "filters", null, token)
         if (text.isBlank()) return emptyList()
         return json.decodeFromString(ListSerializer(Address.serializer()), text)
     }
 
-    fun saveFilter(token: String, appToken: String, address: Address): Address {
+    fun saveFilter(token: String, address: Address): Address {
         val body = json.encodeToString(Address.serializer(), address)
-        val text = call("POST", "filters", body, token, appToken)
+        val text = call("POST", "filters", body, token)
         return json.decodeFromString(Address.serializer(), text)
     }
 
-    fun deleteFilter(token: String, appToken: String, id: String) {
-        call("DELETE", "filters/${encode(id)}", null, token, appToken)
+    fun deleteFilter(token: String, id: String) {
+        call("DELETE", "filters/${encode(id)}", null, token)
+    }
+
+    /** Відповідь ДТЕК як є, щоб вебверсія показувала той самий графік. */
+    fun pushSchedule(token: String, city: String, street: String, payload: JsonObject) {
+        call("POST", "schedule", scheduleBody(city, street, payload), token)
     }
 
     private fun credentials(nickname: String, password: String): String =
@@ -65,20 +85,18 @@ class SvitloApi(private val base: String = SVITLO_API) {
         path: String,
         body: String,
         token: String,
-        appToken: String,
         serializer: kotlinx.serialization.DeserializationStrategy<T>,
     ): T {
-        val text = call("POST", path, body, token, appToken)
+        val text = call("POST", path, body, token)
         return json.decodeFromString(serializer, text)
     }
 
-    private fun call(method: String, path: String, body: String?, token: String, appToken: String): String {
+    private fun call(method: String, path: String, body: String?, token: String): String {
         val connection = (URL("$base/api/$path").openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 20_000
             readTimeout = 20_000
             setRequestProperty("Accept", "application/json")
-            if (appToken.isNotBlank()) setRequestProperty("X-App-Token", appToken)
             if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
             if (body != null) {
                 doOutput = true

@@ -1,0 +1,152 @@
+name: Android
+
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  # A release must not be cut off halfway by the next push.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      release_built: ${{ steps.release.outputs.built }}
+      version: ${{ steps.release.outputs.version }}
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      # The real file is gitignored. Without the secret, a placeholder lets the
+      # app compile and run, but Firebase Analytics receives nothing.
+      - name: Provide google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          else
+            echo "::notice::GOOGLE_SERVICES_JSON is not set, building with a placeholder Firebase config"
+            api_key="AIza$(printf '0%.0s' {1..35})"
+            cat > app/google-services.json <<JSON
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "project_id": "ci-placeholder"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000",
+                  "android_client_info": { "package_name": "ua.svitlo.app" }
+                },
+                "api_key": [{ "current_key": "$api_key" }]
+              }
+            ],
+            "configuration_version": "1"
+          }
+          JSON
+          fi
+
+      - name: Test and build debug APK
+        run: ./gradlew --no-daemon testDebugUnitTest assembleDebug
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: svitlo-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload test report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report
+          path: android/app/build/reports/tests
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # Signed with the real key, so it installs over the published app.
+      # Not built for pull requests, to keep the key away from unmerged code.
+      - name: Build signed release APK
+        id: release
+        if: github.event_name != 'pull_request'
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PROPERTIES: ${{ secrets.KEYSTORE_PROPERTIES }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ] || [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PROPERTIES" ]; then
+            echo "::notice::Release secrets are not set, skipping the signed release APK"
+            exit 0
+          fi
+          trap 'rm -f ci-release.keystore keystore.properties' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > ci-release.keystore
+          # The last storeFile wins, replacing the path from the developer's machine.
+          printf '%s\nstoreFile=ci-release.keystore\n' "$KEYSTORE_PROPERTIES" > keystore.properties
+          ./gradlew --no-daemon assembleRelease
+          version="$(jq -r '.elements[0].versionName' app/build/outputs/apk/release/output-metadata.json)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release APK
+        if: steps.release.outputs.built == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: svitlo-release
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  # One release per versionName: raise versionCode and versionName in
+  # android/app/build.gradle.kts to publish the next one. The app and the website
+  # link to releases/latest/download/svitlo.apk, so keep the file name and vX.Y tags.
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.release_built == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: svitlo-release
+          path: apk
+
+      - name: Publish GitHub release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::notice::$TAG is already released, raise versionName to publish a new version"
+            exit 0
+          fi
+          mv apk/*.apk svitlo.apk
+          gh release create "$TAG" svitlo.apk --target "$GITHUB_SHA" --title "Світло ${TAG#v}" --generate-notes --latest

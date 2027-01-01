@@ -5,16 +5,17 @@
 """
 from __future__ import annotations
 
-import asyncio, hashlib, hmac, json, logging, mimetypes, os, re, secrets, sqlite3, time, uuid
+import asyncio, hashlib, hmac, json, logging, mimetypes, os, re, secrets, sqlite3, threading, time, urllib.error, urllib.request, uuid
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 from contextlib import asynccontextmanager, contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from playwright.async_api import async_playwright
 
@@ -27,9 +28,13 @@ FETCH_TIMEOUT = 45                                 # скільки чекати
 log = logging.getLogger("svitlo")
 SESSION_TTL = 1800                                 # як часто перевідкривати сторінку
 HEADLESS = os.getenv("HEADLESS", "1") != "0"       # HEADLESS=0, якщо WAF блокує headless
-APP_TOKEN = os.getenv("APP_TOKEN", "")
 PUSH_TOKEN = os.getenv("PUSH_TOKEN", "")
+# id акаунта, з телефона якого приймаємо графіки. Не нік: репозиторій публічний, а id не підробити реєстрацією.
+PUSH_USER_ID = os.getenv("PUSH_USER_ID", "").strip()
+# За цим деплой перевіряє, що на сервері працює саме щойно злитий код.
+VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 DB_PATH = Path(os.getenv("DB_PATH", Path(__file__).resolve().parent / "data" / "filters.db"))
+APK_URL = "https://github.com/StashBank/shotdowns/releases/latest/download/svitlo.apk"
 NICK_RE = re.compile(r"^[\w]{2,32}$")
 PW_ITERS = 120_000
 
@@ -141,6 +146,7 @@ _cache: dict = {}
 _refreshing: set = set()
 _next_refresh: dict = {}
 _dtek_down_until = 0.0
+_push_lock = threading.Lock()
 
 
 def _cache_id(key) -> str:
@@ -267,15 +273,6 @@ async def api_error_handler(_: Request, exc: ApiError):
     return JSONResponse(body, status_code=exc.status)
 
 
-@app.middleware("http")
-async def require_token(request: Request, call_next):
-    if APP_TOKEN and request.url.path.startswith("/api/") and request.url.path != "/api/health" and not request.url.path.startswith("/api/ingest"):
-        got = request.headers.get("x-app-token", "")
-        if not secrets.compare_digest(got, APP_TOKEN):
-            return JSONResponse({"detail": "Немає доступу", "code": "app"}, status_code=401)
-    return await call_next(request)
-
-
 def _init_db(conn: sqlite3.Connection) -> None:
     conn.execute(
         """CREATE TABLE IF NOT EXISTS users (
@@ -301,12 +298,15 @@ def _init_db(conn: sqlite3.Connection) -> None:
             name TEXT NOT NULL,
             city TEXT NOT NULL,
             street TEXT NOT NULL,
-            house TEXT NOT NULL
+            house TEXT NOT NULL,
+            notify INTEGER NOT NULL DEFAULT 1
         )"""
     )
     cols = {row[1] for row in conn.execute("PRAGMA table_info(filters)")}
     if "user_id" not in cols:
         conn.execute("ALTER TABLE filters ADD COLUMN user_id TEXT REFERENCES users(id) ON DELETE CASCADE")
+    if "notify" not in cols:
+        conn.execute("ALTER TABLE filters ADD COLUMN notify INTEGER NOT NULL DEFAULT 1")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_filters_user ON filters(user_id)")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS dtek_cache (
@@ -484,28 +484,40 @@ def _filter_fields(item: dict) -> tuple[str, str, str, str, str]:
 def list_filters(user_id: str) -> list[dict]:
     with _db() as conn:
         rows = conn.execute(
-            "SELECT id, name, city, street, house FROM filters WHERE user_id = ? ORDER BY rowid",
+            "SELECT id, name, city, street, house, notify FROM filters WHERE user_id = ? ORDER BY rowid",
             (user_id,),
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [_public_filter(row) for row in rows]
+
+
+def _public_filter(row) -> dict:
+    return {**dict(row), "notify": bool(row["notify"])}
 
 
 def save_filter(user_id: str, item: dict) -> dict:
     fid, name, city, street, house = _filter_fields(item)
+    # Сайт і старі версії застосунків не надсилають notify: тоді вибір лишається, яким був.
+    notify = item.get("notify")
+    if notify is not None and not isinstance(notify, bool):
+        raise HTTPException(400, "notify має бути true або false")
     with _db() as conn:
         row = conn.execute("SELECT user_id FROM filters WHERE id = ?", (fid,)).fetchone()
         if row is not None and row["user_id"] != user_id:
             raise HTTPException(404, "Адресу не знайдено")
         conn.execute(
-            """INSERT INTO filters (id, user_id, name, city, street, house)
-               VALUES (?, ?, ?, ?, ?, ?)
+            """INSERT INTO filters (id, user_id, name, city, street, house, notify)
+               VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, 1))
                ON CONFLICT(id) DO UPDATE SET
                  name = excluded.name, city = excluded.city,
-                 street = excluded.street, house = excluded.house
+                 street = excluded.street, house = excluded.house,
+                 notify = COALESCE(?, filters.notify)
                WHERE filters.user_id = excluded.user_id""",
-            (fid, user_id, name, city, street, house),
+            (fid, user_id, name, city, street, house, notify, notify),
         )
-    return {"id": fid, "name": name, "city": city, "street": street, "house": house}
+        saved = conn.execute(
+            "SELECT id, name, city, street, house, notify FROM filters WHERE id = ?", (fid,)
+        ).fetchone()
+    return _public_filter(saved)
 
 
 def delete_filter(user_id: str, fid: str) -> None:
@@ -517,7 +529,53 @@ def delete_filter(user_id: str, fid: str) -> None:
 
 @app.get("/api/health")
 def health():
-    return {"ok": True}
+    return {"ok": True, "version": VERSION}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_no_redirect = urllib.request.build_opener(_NoRedirect)
+_apk_link = ("", 0.0)
+
+
+@app.get("/api/apk")
+def apk():
+    """Останній APK з GitHub Releases, але повз github.com.
+
+    Посилання на github.com на телефоні перехоплює застосунок GitHub, і файл не
+    завантажується. Тому сервер сам проходить переспрямування і віддає браузеру
+    адресу файлу у сховищі GitHub. Вона діє лише кілька хвилин.
+    """
+    global _apk_link
+    url, found = _apk_link
+    if not url or time.monotonic() - found > 60:
+        url = _apk_file_url()
+        if url:
+            _apk_link = (url, time.monotonic())
+    return RedirectResponse(url or APK_URL, status_code=302, headers={"Cache-Control": "no-store"})
+
+
+def _apk_file_url() -> str | None:
+    url = APK_URL
+    try:
+        for _ in range(5):
+            if urlsplit(url).hostname != "github.com":
+                return url
+            try:
+                # Саме GET: на HEAD GitHub дає адресу, яка не працює для завантаження.
+                with _no_redirect.open(url, timeout=10):
+                    return None
+            except urllib.error.HTTPError as e:
+                target = e.headers.get("Location")
+                if e.code not in (301, 302, 303, 307, 308) or not target:
+                    raise
+                url = urljoin(url, target)
+    except OSError as e:
+        log.warning("APK на GitHub: %s", e)
+    return None
 
 
 @app.post("/api/register")
@@ -658,13 +716,7 @@ def ingest(request: Request, body: dict = Body(...)):
     city = str(body.get("city") or "").strip()
     street = str(body.get("street") or "").strip()
     payload = body.get("payload")
-    if not city or not street or not isinstance(payload, dict):
-        raise HTTPException(400, "Потрібні city, street і payload")
-    fact = payload.get("fact")
-    if not isinstance(fact, dict) or not isinstance(fact.get("data"), dict) or not isinstance(payload.get("data"), dict):
-        raise HTTPException(400, "Це не графік ДТЕК")
-    if len(json.dumps(payload)) > 1_500_000:
-        raise HTTPException(413, "Графік завеликий")
+    _check_schedule(city, street, payload)
     _store_cache(("home", city, street), payload)
     global _dtek_down_until
     _dtek_down_until = 0.0
@@ -672,9 +724,65 @@ def ingest(request: Request, body: dict = Body(...)):
     return {"ok": True}
 
 
+@app.post("/api/schedule")
+def push_schedule(request: Request, body: dict = Body(...)):
+    """Графік, який Android-застосунок щойно отримав від ДТЕК.
+
+    Його бачать усі, а реєстрація відкрита, тож приймаємо лише від акаунта PUSH_USER_ID.
+    """
+    user = require_user(request)
+    if not PUSH_USER_ID or user["id"] != PUSH_USER_ID:
+        raise HTTPException(403, "Графіки приймаються лише від власника")
+    city = str(body.get("city") or "").strip()
+    street = str(body.get("street") or "").strip()
+    payload = body.get("payload")
+    _check_schedule(city, street, payload)
+    with _db() as conn:
+        own = conn.execute(
+            "SELECT 1 FROM filters WHERE user_id = ? AND city = ? AND street = ? LIMIT 1",
+            (user["id"], city, street),
+        ).fetchone()
+    if own is None:
+        raise HTTPException(403, "Цієї вулиці немає у ваших адресах")
+    updated = _fact_updated(payload)
+    # Час із майбутнього заблокував би всі наступні оновлення з телефонів.
+    if updated is None or updated > datetime.now(TZ) + timedelta(minutes=15) or not _covers_today(payload):
+        raise HTTPException(400, "Графік не на сьогодні або без часу оновлення")
+    key = ("home", city, street)
+    with _push_lock:
+        hit = _cache.get(key) or _load_cache(key)
+        known = _fact_updated(hit[1]) if hit else None
+        if known and known > updated:
+            return {"ok": True, "stored": False}
+        _store_cache(key, payload)
+    log.info("Графік з телефона збережено: %s, %s", city, street)
+    return {"ok": True, "stored": True}
+
+
+def _fact_updated(payload) -> datetime | None:
+    fact = payload.get("fact") if isinstance(payload, dict) else None
+    try:
+        return datetime.strptime(str(fact["update"]).strip(), "%d.%m.%Y %H:%M").replace(tzinfo=TZ)
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
+def _check_schedule(city: str, street: str, payload) -> None:
+    if not city or not street or not isinstance(payload, dict):
+        raise HTTPException(400, "Потрібні city, street і payload")
+    fact = payload.get("fact")
+    if not isinstance(fact, dict) or not isinstance(fact.get("data"), dict) or not isinstance(payload.get("data"), dict):
+        raise HTTPException(400, "Це не графік ДТЕК")
+    if len(json.dumps(payload)) > 1_500_000:
+        raise HTTPException(413, "Графік завеликий")
+
+
 @app.get("/api/lookup")
 async def lookup(city: str = Query(...), street: str = Query(...), house: str = Query(...)):
-    return normalize(await street_payload(city, street), house)
+    data = normalize(await street_payload(city, street), house)
+    hit = _cache.get(("home", city, street))
+    data["received"] = int(hit[0] * 1000) if hit else None  # коли графік потрапив на сервер
+    return data
 
 
 @app.get("/api/raw")  # для налагодження: сира відповідь ДТЕК

@@ -50,18 +50,6 @@ fun AuthScreen(state: UiState, vm: ScheduleViewModel) {
                 fontSize = 13.sp,
                 modifier = Modifier.padding(bottom = 12.dp),
             )
-            if (auth.askAppToken) {
-                OutlinedTextField(
-                    value = auth.appToken,
-                    onValueChange = vm::onAppToken,
-                    label = { Text("Код доступу") },
-                    singleLine = true,
-                    enabled = !auth.busy,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 12.dp),
-                )
-            }
             Text("Увійти", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             OutlinedTextField(
                 value = auth.loginNick,

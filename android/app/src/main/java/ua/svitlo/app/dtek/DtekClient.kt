@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.util.Log
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
@@ -24,10 +25,12 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -38,13 +41,15 @@ import kotlin.coroutines.resume
 /**
  * ДТЕК віддає графік лише з браузера: сторінка ставить cookie Imperva і CSRF.
  * WebView відкриває /ua/shutdowns і викликає той самий /ua/ajax, що й сайт.
+ *
+ * [headless]: WebView не вставлено в екран, для фонового оновлення.
  */
-class DtekClient(context: Context) {
+class DtekClient(context: Context, private val headless: Boolean = false) {
     private val appContext = context.applicationContext
     private val mutex = Mutex()
     private val pending = ConcurrentHashMap<String, CompletableDeferred<String>>()
     private val rawCache = HashMap<String, Pair<Long, JsonObject>>()
-    private val attached = CompletableDeferred<Unit>()
+    private val attached = MutableStateFlow<WebView?>(null)
     private val showBrowserFlow = MutableStateFlow(false)
 
     @Volatile private var pageReady = false
@@ -53,11 +58,13 @@ class DtekClient(context: Context) {
     @Volatile private var destroyed = false
     @Volatile private var mainFrameError: String? = null
 
-    val webView: WebView = createWebView()
+    private val webViewFlow = MutableStateFlow(createWebView())
+
+    val webView: StateFlow<WebView> = webViewFlow.asStateFlow()
     val showBrowser: StateFlow<Boolean> = showBrowserFlow.asStateFlow()
 
-    fun markAttached() {
-        if (!attached.isCompleted) attached.complete(Unit)
+    fun markAttached(web: WebView) {
+        if (web === webViewFlow.value) attached.value = web
     }
 
     fun invalidate() {
@@ -69,13 +76,39 @@ class DtekClient(context: Context) {
         destroyed = true
         pending.values.forEach { it.cancel() }
         pending.clear()
+        dispose(webViewFlow.value)
+    }
+
+    private fun dispose(web: WebView) {
         try {
-            webView.removeJavascriptInterface(BRIDGE)
-            webView.stopLoading()
-            webView.destroy()
+            (web.parent as? ViewGroup)?.removeView(web)
+            web.removeJavascriptInterface(BRIDGE)
+            web.stopLoading()
+            web.destroy()
         } catch (e: Exception) {
             Log.w(TAG, "destroy", e)
         }
+    }
+
+    /**
+     * Android може вбити процес WebView, поки застосунок згорнутий. Старий екземпляр
+     * після цього вже не відповість, тому замінюємо його новим.
+     */
+    private fun replaceWebView(old: WebView) {
+        if (destroyed || old !== webViewFlow.value) return
+        Log.w(TAG, "WebView не відповідає, створюю новий")
+        pageReady = false
+        showBrowserFlow.value = false
+        try {
+            webViewFlow.value = createWebView()
+        } catch (e: Exception) {
+            Log.e(TAG, "WebView", e)
+            crashed = true
+            return
+        }
+        dispose(old)
+        pending.values.forEach { it.completeExceptionally(DtekException(RESTARTED)) }
+        pending.clear()
     }
 
     suspend fun fetchStreets(): JsonObject = ajax("getStreets", emptyMap())
@@ -99,6 +132,7 @@ class DtekClient(context: Context) {
 
     private suspend fun ajax(method: String, fields: Map<String, String>): JsonObject = mutex.withLock {
         var last = "невідома помилка"
+        var pageFailed = false
         repeat(2) { attempt ->
             try {
                 ensurePage(force = attempt > 0)
@@ -110,6 +144,7 @@ class DtekClient(context: Context) {
                 throw e
             } catch (e: DtekException) {
                 last = e.message ?: last
+                pageFailed = e is DtekPageException
                 if (e.message?.startsWith("ДТЕК не відкрився") == true ||
                     e.message?.startsWith("Браузер застосунку") == true
                 ) {
@@ -125,7 +160,8 @@ class DtekClient(context: Context) {
             showBrowserFlow.value = true
             throw DtekException("ДТЕК закрив доступ. Пройдіть перевірку у вікні браузера.")
         }
-        throw DtekException("ДТЕК не відповів: ${last.take(180)}")
+        val message = "ДТЕК не відповів: ${last.take(180)}"
+        throw if (pageFailed) DtekPageException(message) else DtekException(message)
     }
 
     private suspend fun postAjax(method: String, fields: Map<String, String>): JsonObject {
@@ -142,7 +178,7 @@ class DtekClient(context: Context) {
         val script = ajaxScript(requestJson, quotedJsString(id))
         try {
             withContext(Dispatchers.Main.immediate) {
-                webView.evaluateJavascript(script, null)
+                webViewFlow.value.evaluateJavascript(script, null)
             }
             val body = try {
                 withTimeout(AJAX_TIMEOUT_MS) { deferred.await() }
@@ -167,10 +203,12 @@ class DtekClient(context: Context) {
         if (crashed || destroyed) {
             throw DtekException("Браузер застосунку зупинився. Закрийте Світло і відкрийте знову.")
         }
-        try {
-            withTimeout(ATTACH_TIMEOUT_MS) { attached.await() }
-        } catch (e: TimeoutCancellationException) {
-            throw DtekException("Браузер застосунку ще не готовий")
+        if (!headless) {
+            try {
+                withTimeout(ATTACH_TIMEOUT_MS) { attached.first { it != null && it === webViewFlow.value } }
+            } catch (e: TimeoutCancellationException) {
+                throw DtekException("Браузер застосунку ще не готовий")
+            }
         }
         if (!force && pageReady && System.currentTimeMillis() - openedAt < SESSION_MS) {
             val snap = try {
@@ -186,15 +224,16 @@ class DtekClient(context: Context) {
             }
         }
         mainFrameError = null
-        withContext(Dispatchers.Main.immediate) { webView.loadUrl(PAGE) }
-        awaitToken()
+        val web = webViewFlow.value
+        withContext(Dispatchers.Main.immediate) { web.loadUrl(PAGE) }
+        awaitToken(web)
     }
 
-    private suspend fun awaitToken() {
+    private suspend fun awaitToken(web: WebView) {
         val started = System.currentTimeMillis()
-        val deadline = started + PAGE_TIMEOUT_MS
         var reloadedOnScreen = false
-        while (System.currentTimeMillis() < deadline) {
+        var silent = 0
+        while (System.currentTimeMillis() - started < if (reloadedOnScreen) CHALLENGE_TIMEOUT_MS else PAGE_TIMEOUT_MS) {
             if (crashed || destroyed) {
                 throw DtekException("Браузер застосунку зупинився. Закрийте Світло і відкрийте знову.")
             }
@@ -205,6 +244,13 @@ class DtekClient(context: Context) {
             } catch (_: Exception) {
                 PageSnap("", "", false)
             }
+            if (web !== webViewFlow.value) throw DtekPageException(RESTARTED)
+            if (snap == null) {
+                if (++silent < MAX_SILENT_PROBES) continue
+                withContext(Dispatchers.Main.immediate) { replaceWebView(web) }
+                throw DtekPageException(RESTARTED)
+            }
+            silent = 0
             if (snap.token.isNotEmpty() && goodHost(snap.href)) {
                 pageReady = true
                 openedAt = System.currentTimeMillis()
@@ -212,13 +258,14 @@ class DtekClient(context: Context) {
                 withContext(Dispatchers.Main.immediate) { CookieManager.getInstance().flush() }
                 return
             }
+            mainFrameError?.let { throw DtekPageException("сторінка не завантажилась, $it") }
             val waited = System.currentTimeMillis() - started
             if (snap.challenge && !reloadedOnScreen) {
                 reloadedOnScreen = true
                 showBrowserFlow.value = true
                 withContext(Dispatchers.Main.immediate) {
                     kotlinx.coroutines.delay(300)
-                    webView.loadUrl(PAGE)
+                    web.loadUrl(PAGE)
                 }
             } else if (snap.challenge || waited >= 8_000) {
                 showBrowserFlow.value = true
@@ -226,12 +273,13 @@ class DtekClient(context: Context) {
             kotlinx.coroutines.delay(400)
         }
         showBrowserFlow.value = true
-        val extra = mainFrameError?.let { " $it." } ?: ""
-        throw DtekException("ДТЕК не відкрився.$extra Пройдіть перевірку у вікні або спробуйте ще раз.")
+        throw DtekPageException("ДТЕК не відкрився. Пройдіть перевірку у вікні або спробуйте ще раз.")
     }
 
-    private suspend fun readPage(): PageSnap {
-        val obj = parseJsJson(eval(PAGE_PROBE)) as? JsonObject ?: return PageSnap("", "", false)
+    /** null, якщо WebView не відповів на запит. */
+    private suspend fun readPage(): PageSnap? {
+        val raw = withTimeoutOrNull(PROBE_TIMEOUT_MS) { eval(PAGE_PROBE) } ?: return null
+        val obj = parseJsJson(raw) as? JsonObject ?: return PageSnap("", "", false)
         return PageSnap(
             token = obj.text("token").orEmpty(),
             href = obj.text("href").orEmpty(),
@@ -241,7 +289,7 @@ class DtekClient(context: Context) {
 
     private suspend fun eval(script: String): String = withContext(Dispatchers.Main.immediate) {
         kotlinx.coroutines.suspendCancellableCoroutine { cont ->
-            webView.evaluateJavascript(script) { value ->
+            webViewFlow.value.evaluateJavascript(script) { value ->
                 if (cont.isActive) cont.resume(value ?: "null")
             }
         }
@@ -295,13 +343,13 @@ class DtekClient(context: Context) {
                 }
 
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-                    crashed = true
-                    pageReady = false
-                    showBrowserFlow.value = true
+                    replaceWebView(view)
                     return true
                 }
             }
             addJavascriptInterface(Bridge(), BRIDGE)
+            // Без розміру сторінка вважала б, що вікно 0×0.
+            if (headless) layout(0, 0, 1080, 1920)
         }
     }
 
@@ -317,11 +365,15 @@ class DtekClient(context: Context) {
 
     private companion object {
         const val TAG = "Svitlo"
+        const val RESTARTED = "вікно ДТЕК перезапущено"
         const val BRIDGE = "Svitlo"
         const val PAGE = "https://www.dtek-krem.com.ua/ua/shutdowns"
         const val SESSION_MS = 30 * 60 * 1000L
         const val RAW_TTL_MS = 10 * 60 * 1000L
-        const val PAGE_TIMEOUT_MS = 120_000L
+        const val PAGE_TIMEOUT_MS = 60_000L
+        const val CHALLENGE_TIMEOUT_MS = 120_000L
+        const val PROBE_TIMEOUT_MS = 5_000L
+        const val MAX_SILENT_PROBES = 3
         const val AJAX_TIMEOUT_MS = 30_000L
         const val ATTACH_TIMEOUT_MS = 20_000L
         val FACT_TIME: DateTimeFormatter =
